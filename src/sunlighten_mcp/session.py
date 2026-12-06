@@ -1,5 +1,7 @@
-"""Per-user upstream state: decrypted Sunlighten credentials, account data, and an MQTT
-connection opened on demand and closed when idle. One UserSession per user; nothing is shared."""
+"""The signed-in user's upstream session: account data over REST/GraphQL, and an MQTT
+connection opened on demand and closed when idle. Credentials are re-read from
+credentials.json whenever the file changes, so `sunlighten-mcp sign-in` takes effect
+in running servers without a restart."""
 from __future__ import annotations
 
 import asyncio
@@ -10,14 +12,16 @@ import os
 import time
 from collections.abc import Callable
 
-from .kms import Kms, link_aad, open_sealed, seal
-from .store import Store
+from .config import Settings
+from .state import Credentials, StateDb
 from .sunlighten import protocol as P
 from .sunlighten.api import SunlightenApi, UpstreamAuthExpired, UpstreamError
 from .sunlighten.mqtt import MqttAuthRejected, MqttError, MqttWsClient, make_client_id
 
 log = logging.getLogger(__name__)
 ACCOUNT_TTL = 300.0
+RELINK = ("Sunlighten sign-in {why}. Ask the user for a fresh Sunlighten Google sign-in link (the sunlighten:// "
+          "link) or their email and password, then run `sunlighten-mcp sign-in` on this computer (see SETUP.md).")
 
 
 class RelinkRequired(Exception):
@@ -129,11 +133,15 @@ class Sauna:
         }
 
 
-class UserSession:
-    def __init__(self, mgr: "SessionManager", user_id: str, email: str, sl_user_id: str, creds: dict, method: str):
-        self.mgr, self.user_id, self.email, self.sl_user_id = mgr, user_id, email, sl_user_id
-        self._creds, self.method = creds, method       # {"token":..., "password": optional}
+class Session:
+    def __init__(self, cfg: Settings, db: StateDb, api: SunlightenApi | None = None):
+        self.cfg, self.db = cfg, db
+        self.api = api or SunlightenApi(cfg.auth_url, cfg.api_url, cfg.gql_url)
+        self.creds_file = Credentials(cfg.creds_path)
         self.lock = asyncio.Lock()
+        self._creds: dict = {}
+        self._creds_mtime = -1
+        self.email = self.sl_user_id = ""
         self.saunas: dict[str, Sauna] = {}
         self.order: list[str] = []
         self.custom_programs: list[dict] = []
@@ -143,6 +151,7 @@ class UserSession:
         self.mqtt_status = "disconnected"
         self.device_id = ""
         self.last_used = time.monotonic()
+        self._reaper: asyncio.Task | None = None
 
     @property
     def token(self) -> str:
@@ -151,24 +160,53 @@ class UserSession:
     def touch(self) -> None:
         self.last_used = time.monotonic()
 
+    def creds_status(self) -> dict:
+        c = self.creds_file.load()
+        if not c:
+            return {"signed_in": False}
+        return {"signed_in": True, "email": c.get("email"), "method": c.get("method"),
+                "status": c.get("status", "active"), "remembers_password": bool(c.get("password"))}
+
+    async def _load_creds(self) -> None:
+        """(Re)load credentials.json if it changed; reset all upstream state on change."""
+        m = self.creds_file.mtime()
+        if m == self._creds_mtime and self._creds:
+            if self._creds.get("status", "active") != "active":
+                raise RelinkRequired(RELINK.format(why="expired"))
+            return
+        await self._drop_mqtt()
+        self._creds, self._creds_mtime = (self.creds_file.load() or {}), m
+        self.saunas, self.order, self.account_loaded = {}, [], 0.0
+        if not self._creds:
+            raise RelinkRequired(RELINK.format(why="is missing (not signed in yet)"))
+        if self._creds.get("status", "active") != "active":
+            raise RelinkRequired(RELINK.format(why="expired"))
+        self.email = str(self._creds.get("email") or "").lower()
+        self.sl_user_id = str(self._creds.get("user_id") or "")
+
     # ---- upstream auth
     async def _reauth(self) -> None:
         """Token rejected upstream: re-login with a remembered password, else require re-link."""
         await self._drop_mqtt()
         pw = self._creds.get("password")
         if not pw:
-            self.mgr.store.set_link_status(self.user_id, "needs_relink")
-            self.mgr.store.audit("upstream_token_expired", self.user_id, action="needs_relink")
-            raise RelinkRequired(self.mgr.relink_message())
+            self.creds_file.update(status="needs_relink")
+            self._creds_mtime = self.creds_file.mtime()
+            self._creds["status"] = "needs_relink"
+            self.db.audit("upstream_token_expired", action="needs_relink")
+            raise RelinkRequired(RELINK.format(why="expired"))
         try:
-            sl_uid, tok = await self.mgr.api.login(self.email, pw)
+            _uid, tok = await self.api.login(self.email, pw)
         except UpstreamError:
-            self.mgr.store.set_link_status(self.user_id, "needs_relink")
-            self.mgr.store.audit("upstream_relogin_failed", self.user_id)
-            raise RelinkRequired(self.mgr.relink_message()) from None
-        self._creds = {"token": tok, "password": pw}
-        self.mgr.store.save_link(self.user_id, seal(self.mgr.kms, self._creds, link_aad(self.user_id)), self.method)
-        self.mgr.store.audit("upstream_token_refreshed", self.user_id, via="remembered_password")
+            self.creds_file.update(status="needs_relink")
+            self._creds_mtime = self.creds_file.mtime()
+            self._creds["status"] = "needs_relink"
+            self.db.audit("upstream_relogin_failed")
+            raise RelinkRequired(RELINK.format(why="expired and the saved password no longer works")) from None
+        self._creds["token"] = tok
+        self.creds_file.update(token=tok, status="active", renewed_at=time.time())
+        self._creds_mtime = self.creds_file.mtime()
+        self.db.audit("upstream_token_refreshed", via="remembered_password")
 
     async def _with_reauth(self, fn):
         try:
@@ -179,23 +217,24 @@ class UserSession:
 
     # ---- account data (REST + GraphQL)
     async def ensure_account(self, force: bool = False) -> None:
+        await self._load_creds()
         if not force and self.account_loaded and time.monotonic() - self.account_loaded < ACCOUNT_TTL:
             return
 
         async def load():
-            return await self.mgr.api.get_user_details(self.email, self.sl_user_id, self.token)
+            return await self.api.get_user_details(self.email, self.sl_user_id, self.token)
 
         details = await self._with_reauth(load)
         if P.clean_str(details.get("emailId"), 120).lower() not in ("", self.email):
-            raise UpstreamError("Sunlighten returned a different account than the one linked; refusing.")
+            raise UpstreamError("Sunlighten returned a different account than the one signed in; refusing.")
         lights_logic = details.get("LIGHTS_LOGIC") if isinstance(details.get("LIGHTS_LOGIC"), list) else []
         purchases = details.get("purchases") if isinstance(details.get("purchases"), list) else []
         try:
-            self.custom_programs = await self.mgr.api.get_custom_programs(self.token)
+            self.custom_programs = await self.api.get_custom_programs(self.token)
         except UpstreamError:
             self.custom_programs = []
         try:
-            self.schedules = await self.mgr.api.get_schedules(self.token)
+            self.schedules = await self.api.get_schedules(self.token)
         except UpstreamError:
             self.schedules = []
         new, order = {}, []
@@ -218,16 +257,14 @@ class UserSession:
     # ---- MQTT (on demand)
     async def ensure_mqtt(self) -> None:
         await self.ensure_account()
-        if not self.order:
-            return
-        if self.mqtt and self.mqtt.connected:
+        if not self.order or (self.mqtt and self.mqtt.connected):
             return
         await self._drop_mqtt()
 
         async def connect():
             self.mqtt_status = "connecting"
             self.device_id = f"{int(time.time() * 1000)}{os.urandom(1)[0] % 20}_AA"
-            c = MqttWsClient(self.mgr.mqtt_url, make_client_id(self.email), "", self.token, self._on_message)
+            c = MqttWsClient(self.cfg.mqtt_url, make_client_id(self.email), "", self.token, self._on_message)
             try:
                 await c.connect()
             except Exception:
@@ -240,12 +277,12 @@ class UserSession:
         except MqttError as exc:
             raise UpstreamError(str(exc)) from None
         self.mqtt_status = "connected"
-        self.mgr.store.audit("mqtt_connected", self.user_id)
+        self.db.audit("mqtt_connected")
         for s in self.saunas.values():
             s.seen.clear()
         await self._subscribe_all()
         with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(asyncio.gather(*(s.seen.wait() for s in self.saunas.values())), self.mgr.probe_wait)
+            await asyncio.wait_for(asyncio.gather(*(s.seen.wait() for s in self.saunas.values())), self.cfg.mqtt_probe_wait_sec)
 
     async def _subscribe_all(self) -> None:
         for sid in self.order:
@@ -259,7 +296,7 @@ class UserSession:
         if len(parts) != 3 or parts[0] != "acp":
             return
         rec = self.saunas.get(parts[1])
-        if rec is None:          # never accept data for a sauna this user does not own
+        if rec is None:          # ignore anything for a sauna not on this account
             return
         try:
             msg = json.loads(payload.decode("utf-8", errors="replace"))
@@ -295,7 +332,7 @@ class UserSession:
             s.connected = s.cabin_temp_live = False
         if c is not None:
             await c.close()
-            self.mgr.store.audit("mqtt_closed", self.user_id)
+            self.db.audit("mqtt_closed")
 
     async def publish_cmd(self, sid: str, cmd: str, mutate: Callable[[Sauna, dict], bool | None]) -> Sauna:
         await self.ensure_mqtt()
@@ -315,76 +352,29 @@ class UserSession:
         rec.apply(cmd, new_state, self.email, from_remote=False)
         return rec
 
-    async def close(self) -> None:
-        await self._drop_mqtt()
-        self._creds = {}
-
-
-class SessionManager:
-    def __init__(self, store: Store, kms: Kms, api: SunlightenApi, mqtt_url: str, base_url: str,
-                 mqtt_idle_sec: int = 120, session_idle_sec: int = 900, probe_wait: float = 2.5):
-        self.store, self.kms, self.api, self.mqtt_url, self.base_url = store, kms, api, mqtt_url, base_url
-        self.mqtt_idle_sec, self.session_idle_sec, self.probe_wait = mqtt_idle_sec, session_idle_sec, probe_wait
-        self._sessions: dict[str, UserSession] = {}
-        self._glock = asyncio.Lock()
-        self._reaper: asyncio.Task | None = None
-
-    def relink_message(self) -> str:
-        return (f"Your Sunlighten sign-in expired. Re-link at {self.base_url}/link "
-                "(paste a fresh Google redirect link or token), then try again.")
-
-    async def get(self, user_id: str) -> UserSession:
-        async with self._glock:
-            s = self._sessions.get(user_id)
-            if s is None:
-                user, link = self.store.user(user_id), self.store.link(user_id)
-                if not user or not link:
-                    raise RelinkRequired(f"No Sunlighten account linked. Link one at {self.base_url}/link")
-                if link["status"] != "active":
-                    raise RelinkRequired(self.relink_message())
-                creds = open_sealed(self.kms, link["blob"], link_aad(user_id))
-                s = UserSession(self, user_id, user["email"], user["sunlighten_user_id"], creds, link["method"])
-                self._sessions[user_id] = s
-            s.touch()
-            return s
-
-    async def invalidate(self, user_id: str) -> None:
-        """Drop cached state (after re-link, revoke, or disable)."""
-        async with self._glock:
-            s = self._sessions.pop(user_id, None)
-        if s:
-            async with s.lock:
-                await s.close()
-
-    def active_mqtt_count(self) -> int:
-        return sum(1 for s in self._sessions.values() if s.mqtt and s.mqtt.connected)
-
+    # ---- idle reaper
     async def reap_once(self) -> None:
-        now = time.monotonic()
-        for uid, s in list(self._sessions.items()):
-            idle = now - s.last_used
-            if s.mqtt and idle >= self.mqtt_idle_sec and not s.lock.locked():
-                async with s.lock:
-                    await s._drop_mqtt()
-            if idle >= self.session_idle_sec and not s.lock.locked():
-                await self.invalidate(uid)
+        if self.mqtt and time.monotonic() - self.last_used >= self.cfg.mqtt_idle_sec and not self.lock.locked():
+            async with self.lock:
+                await self._drop_mqtt()
 
     async def _reap_loop(self, every: float) -> None:
         while True:
             await asyncio.sleep(every)
             try:
                 await self.reap_once()
-                self.store.purge_expired()
+                self.db.purge()
             except Exception:
                 log.exception("reaper failed")
 
     def start(self, every: float = 5.0) -> None:
         self._reaper = asyncio.create_task(self._reap_loop(every))
 
-    async def stop(self) -> None:
+    async def close(self) -> None:
         if self._reaper:
             self._reaper.cancel()
             with contextlib.suppress(BaseException):
                 await self._reaper
-        for uid in list(self._sessions):
-            await self.invalidate(uid)
+        await self._drop_mqtt()
+        self._creds = {}
+        await self.api.aclose()

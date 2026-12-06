@@ -12,3 +12,4 @@ secrets/
 *.key
 master*.b64
 *.egg-info/
+build/

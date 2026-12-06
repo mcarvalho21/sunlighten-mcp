@@ -1,11 +1,11 @@
-"""MCP tools. Every tool runs against exactly one UserSession (the caller's)."""
+"""MCP tools for the signed-in user's saunas, with safety caps and confirm-gated heat commands."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 from .config import Settings
-from .sessions import ControlError, RelinkRequired, Sauna, UserSession
-from .store import Store
+from .session import ControlError, RelinkRequired, Sauna, Session
+from .state import StateDb
 from .sunlighten import protocol as P
 from .sunlighten.api import UpstreamError
 
@@ -30,7 +30,7 @@ def tool_defs(cfg: Settings) -> list[dict]:
     cap = f"Safety caps on this server: max {cfg.max_temp_f}°F, max {cfg.max_duration_min} min session, max {cfg.max_preheat_min} min preheat."
     return [
         {"name": "account_status", "title": "Account status", "annotations": _RO,
-         "description": "Which Sunlighten account is linked, link health, cloud connection, and the safety caps.",
+         "description": "Whether a Sunlighten account is signed in (and as whom), cloud connection, and the safety caps. Never contacts the sauna.",
          "inputSchema": _schema({})},
         {"name": "list_saunas", "title": "List saunas", "annotations": _RO,
          "description": "List the saunas on your linked Sunlighten account with live status and temperatures.",
@@ -76,9 +76,11 @@ def tool_defs(cfg: Settings) -> list[dict]:
     ]
 
 
-def _int(v, name, lo, hi):
+def _int(v, name, lo, hi, cap=False):
     if isinstance(v, bool) or not isinstance(v, (int, float)) or int(v) != v:
         raise ToolError(f"'{name}' must be an integer")
+    if cap and v > hi:
+        raise ToolError(f"'{name}' {int(v)} is above this server's safety cap of {hi}")
     if not lo <= v <= hi:
         raise ToolError(f"'{name}' must be between {lo} and {hi}")
     return int(v)
@@ -87,7 +89,7 @@ def _int(v, name, lo, hi):
 @dataclass
 class Tools:
     cfg: Settings
-    store: Store
+    db: StateDb
 
     def _temp_c(self, temp_f) -> int:
         if isinstance(temp_f, bool) or not isinstance(temp_f, (int, float)):
@@ -110,7 +112,7 @@ class Tools:
             raise ToolError(f"Preheat {preheat} min is above the safety cap of {self.cfg.max_preheat_min} min.")
 
     @staticmethod
-    def _resolve(us: UserSession, ref) -> Sauna:
+    def _resolve(us: Session, ref) -> Sauna:
         avail = ", ".join(f"{s.name} ({s.id})" for s in us.saunas.values()) or "none"
         if ref is None or not str(ref).strip():
             raise ToolError(f"'sauna' is required. Your saunas: {avail}")
@@ -123,7 +125,7 @@ class Tools:
             raise ToolError(f"Sauna '{P.clean_str(ref, 60)}': {'ambiguous' if hit else 'not on your account'}. Your saunas: {avail}")
         return hit[0]
 
-    def _program(self, us: UserSession, ref, minutes, temp_f, preheat) -> dict:
+    def _program(self, us: Session, ref, minutes, temp_f, preheat) -> dict:
         r = str(ref or "quick").strip().lower()
         pid = P.PROGRAM_BY_KEY.get(r)
         if pid is None:
@@ -131,14 +133,14 @@ class Tools:
         if pid == 7:
             if preheat not in (None, 0):
                 raise ToolError("Quick Mode has no preheat; leave preheat_min out.")
-            mins = _int(minutes, "minutes", 1, self.cfg.max_duration_min) if minutes is not None else min(30, self.cfg.max_duration_min)
+            mins = _int(minutes, "minutes", 1, self.cfg.max_duration_min, cap=True) if minutes is not None else min(30, self.cfg.max_duration_min)
             temp_c = self._temp_c(temp_f) if temp_f is not None else P.f_to_c(min(140, self.cfg.max_temp_f))
             return {"kind": "preset", "program_id": 7, "name": "Quick Mode", "minutes": mins, "temp_c": temp_c, "preheat": 0}
         if pid is not None:
             if minutes is not None or temp_f is not None:
                 raise ToolError("Preset programs have fixed time and temperature; use program 'quick' to choose them.")
             pr = P.PRESET_PROGRAMS[pid]
-            pre = _int(preheat, "preheat_min", 0, self.cfg.max_preheat_min) if preheat is not None else 0
+            pre = _int(preheat, "preheat_min", 0, self.cfg.max_preheat_min, cap=True) if preheat is not None else 0
             return {"kind": "preset", "program_id": pid, "name": pr["fullTitle"], "minutes": pr["minutes"], "temp_c": pr["tempC"], "preheat": pre}
         cp = next((c for c in us.custom_programs if c["name"].lower() == r or c["id"].lower() == r), None)
         if not cp:
@@ -146,30 +148,30 @@ class Tools:
             raise ToolError(f"Unknown program '{P.clean_str(ref, 60)}'. Options: {names}")
         if minutes is not None or temp_f is not None:
             raise ToolError("Custom programs use their saved time and temperature.")
-        pre = _int(preheat, "preheat_min", 0, self.cfg.max_preheat_min) if preheat is not None else 0
+        pre = _int(preheat, "preheat_min", 0, self.cfg.max_preheat_min, cap=True) if preheat is not None else 0
         return {"kind": "custom", "program_id": P.CUSTOM_PROGRAM_ID, "custom_id": cp["id"], "name": cp["name"],
                 "minutes": cp["duration_min"], "temp_c": cp["temp_c"], "preheat": pre}
 
-    def _pending(self, us: UserSession, action: dict, summary: str) -> dict:
-        cid = self.store.add_confirmation(us.user_id, action, summary, self.cfg.confirm_ttl_sec)
-        self.store.audit("confirmation_created", us.user_id, confirmation_id=cid, action=action)
+    def _pending(self, us: Session, action: dict, summary: str) -> dict:
+        cid = self.db.add_confirmation(action, summary, self.cfg.confirm_ttl_sec)
+        self.db.audit("confirmation_created", confirmation_id=cid, action=action)
         return {"status": "confirmation_required", "confirmation_id": cid, "summary": summary,
                 "expires_in_sec": self.cfg.confirm_ttl_sec,
                 "next_step": "Show the summary to the human. If they explicitly approve, call confirm_action with this confirmation_id."}
 
-    async def call(self, us: UserSession, name: str, a: dict) -> dict:
+    async def call(self, us: Session, name: str, a: dict) -> dict:
         try:
             return await getattr(self, f"t_{name}")(us, a)
         except (ControlError, UpstreamError, RelinkRequired) as exc:
             raise ToolError(str(exc)) from None
 
     async def t_account_status(self, us, a):
-        link = self.store.link(us.user_id) or {}
-        return {"linked_account": us.email, "link_status": link.get("status"), "link_method": link.get("method"),
-                "cloud_connection": us.mqtt_status,
+        return {"account": us.creds_status(), "cloud_connection": us.mqtt_status,
                 "safety_caps": {"max_temp_f": self.cfg.max_temp_f, "max_duration_min": self.cfg.max_duration_min,
                                 "max_preheat_min": self.cfg.max_preheat_min, "start_and_heat_need_confirmation": True},
-                "relink_url": f"{self.cfg.base_url}/link"}
+                "sign_in_help": ("If not signed in or expired: have the user open "
+                                 f"{self.cfg.auth_url}/google, sign in with Google, and copy the sunlighten:// link the browser "
+                                 "is sent to; then pipe it into `sunlighten-mcp sign-in --google` on this computer (see SETUP.md).")}
 
     async def t_list_saunas(self, us, a):
         await us.ensure_mqtt()
@@ -218,7 +220,7 @@ class Tools:
         return self._pending(us, {"op": "skip_preheat", "sauna_id": s.id}, f"End preheat on {s.name} and start the session now.")
 
     async def t_confirm_action(self, us, a):
-        row, why = self.store.take_confirmation(str(a.get("confirmation_id") or ""), us.user_id)
+        row, why = self.db.take_confirmation(str(a.get("confirmation_id") or ""))
         if not row:
             raise ToolError(why)
         act = row["action"]
@@ -265,14 +267,14 @@ class Tools:
         else:
             raise ToolError("Unknown action.")
         rec = await us.publish_cmd(s.id, cmd, mut)
-        self.store.audit("command_sent", us.user_id, cmd=cmd, sauna_id=s.id, confirmation_id=row["id"], summary=row["summary"])
+        self.db.audit("command_sent", cmd=cmd, sauna_id=s.id, confirmation_id=row["id"], summary=row["summary"])
         return {"ok": True, "executed": row["summary"], "sauna": rec.public()}
 
     async def t_stop_session(self, us, a):
         await us.ensure_mqtt()
         s = self._resolve(us, a.get("sauna"))
         rec = await us.publish_cmd(s.id, "set_stopProgram", lambda _r, st: st["Program"].update({"ProgramId": -1, "preheatTime": 0}))
-        self.store.audit("command_sent", us.user_id, cmd="set_stopProgram", sauna_id=s.id)
+        self.db.audit("command_sent", cmd="set_stopProgram", sauna_id=s.id)
         return {"ok": True, "sauna": rec.public()}
 
     async def t_set_lights(self, us, a):
@@ -290,5 +292,5 @@ class Tools:
             if a.get("exterior") is not None:
                 st["lights"]["externalLight"] = "on" if a["exterior"] else "off"
         rec = await us.publish_cmd(s.id, "set_internalExternalLight", mut)
-        self.store.audit("command_sent", us.user_id, cmd="set_internalExternalLight", sauna_id=s.id)
+        self.db.audit("command_sent", cmd="set_internalExternalLight", sauna_id=s.id)
         return {"ok": True, "sauna": rec.public()}

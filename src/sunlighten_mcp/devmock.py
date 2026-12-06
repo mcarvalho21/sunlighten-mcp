@@ -9,7 +9,7 @@ Serves, on one port:
                                    plus a simulated sauna tablet per sauna id
 Tokens are HMAC-signed JWT-shaped strings, so tampering with claims is rejected like a real API.
 
-Run:  python -m sunlighten_hosted.devmock --port 9900
+Run:  python -m sunlighten_mcp.devmock --port 9900
 """
 from __future__ import annotations
 
@@ -30,6 +30,8 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from .sunlighten import protocol as P
+
+MOCK_SECRET = b"dev-only-mock-secret-not-real-000"
 
 
 def _b64(b: bytes) -> str:
@@ -256,8 +258,14 @@ class MockSunlighten:
             for subs in self._subs.values():
                 subs.discard(cid)
 
+    async def debug(self, req: Request):
+        """Test-only introspection (the mock is never deployed)."""
+        return JSONResponse({"commands": self.commands, "acl_violations": self.acl_violations,
+                             "connections": list(self.connections.values()), "connect_count": self.connect_count})
+
     def app(self) -> Starlette:
         return Starlette(routes=[
+            Route("/_mock/state", self.debug),
             Route("/auth/login", self.login, methods=["POST"]), Route("/auth/google", self.google),
             Route("/api/users/v2/getDetails", self.details, methods=["POST"]),
             Route("/gql/v1/graphql", self.graphql, methods=["POST"]),
@@ -266,7 +274,7 @@ class MockSunlighten:
 
 
 def demo_mock() -> MockSunlighten:
-    m = MockSunlighten(secret=b"dev-only-mock-secret-not-real-000")
+    m = MockSunlighten(secret=MOCK_SECRET)
     m.add_account("alice@example.com", "user-alice", None, {"SL-ALICE-0001": "Alice Garage Sauna"},
                   [{"id": "cp1", "name": "Evening Wind-down", "duration_in_min": 35, "temp": 57, "segments": {}}])
     m.add_account("bob@example.com", "user-bob", "bob-dev-password", {"SL-BOB-0002": "Bob Sauna"})

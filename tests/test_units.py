@@ -1,14 +1,15 @@
 import base64
 import json
+import os
+import stat
+import threading
 import time
 
 import pytest
 
-from sunlighten_hosted.config import ConfigError, Settings
-from sunlighten_hosted.kms import AwsKms, GcpKms, KmsError, LocalKms, link_aad, open_sealed, seal
-from sunlighten_hosted.ratelimit import RateLimiter
-from sunlighten_hosted.store import Store, scrub
-from sunlighten_hosted.sunlighten import protocol as P
+from sunlighten_mcp.config import DEFAULT_HOME, ConfigError, Settings
+from sunlighten_mcp.state import Credentials, StateDb, ensure_home, scrub
+from sunlighten_mcp.sunlighten import protocol as P
 
 
 def jwt(claims):
@@ -63,117 +64,74 @@ def test_wire_state_clone_clamps():
     assert st["SetTemperature"] == 75 and st["Program"]["ProgramId"] == 7 and st["Program"]["duration"]["minutes"] == 360
 
 
-# ---------------- KMS / envelope encryption
-def test_envelope_roundtrip_aad_binding_and_tamper():
-    k = LocalKms({"k1": b"\x02" * 32}, "k1")
-    blob = seal(k, {"token": "secret-tok"}, link_aad("u_a"))
-    assert "secret-tok" not in blob
-    assert open_sealed(k, blob, link_aad("u_a")) == {"token": "secret-tok"}
-    with pytest.raises(KmsError):
-        open_sealed(k, blob, link_aad("u_b"))                     # copied to another user's row
-    env = json.loads(blob)
-    env["ct"] = base64.b64encode(b"\x00" * 30).decode()
-    with pytest.raises(KmsError):
-        open_sealed(k, json.dumps(env), link_aad("u_a"))
-    with pytest.raises(KmsError):
-        open_sealed(LocalKms({"k1": b"\x03" * 32}, "k1"), blob, link_aad("u_a"))   # wrong master key
+# ---------------- local state
+def test_credentials_file_private_atomic_and_mtime(tmp_path):
+    home = str(tmp_path / "st")
+    ensure_home(home)
+    assert stat.S_IMODE(os.stat(home).st_mode) == 0o700
+    c = Credentials(os.path.join(home, "credentials.json"))
+    assert c.load() is None and c.mtime() == 0
+    c.save({"token": "t1", "email": "a@x"})
+    assert stat.S_IMODE(os.stat(c.path).st_mode) == 0o600 and c.load()["token"] == "t1"
+    m1 = c.mtime()
+    time.sleep(0.01)
+    c.update(status="needs_relink")
+    assert c.load() == {"token": "t1", "email": "a@x", "status": "needs_relink"} and c.mtime() != m1
+    assert [f for f in os.listdir(home) if f != "credentials.json"] == []     # no temp files left behind
+    open(c.path, "w").write("{not json")
+    assert c.load() is None
+    assert c.clear() is True and not os.path.exists(c.path) and c.clear() is False
 
 
-def test_local_kms_rotation_and_spec():
-    old = LocalKms({"k1": b"\x02" * 32}, "k1")
-    blob = seal(old, {"t": 1}, b"aad")
-    spec = f"k2:{base64.b64encode(b'\x05' * 32).decode()},k1:{base64.b64encode(b'\x02' * 32).decode()}"
-    new = LocalKms.from_spec(spec)
-    assert new.primary == "k2" and open_sealed(new, blob, b"aad") == {"t": 1}
-    assert json.loads(seal(new, {"t": 2}, b"aad"))["kid"] == "k2"
-    for bad in ("", "nokey", "k1:notbase64!!", f"k1:{base64.b64encode(b'short').decode()}"):
-        with pytest.raises(KmsError):
-            LocalKms.from_spec(bad)
+def test_scrub():
+    out = scrub({"token": "a", "Password": "b", "nested": {"pasted": "c", "ok": 1}, "list": [{"access_code": "d"}], "email": "e"})
+    assert out == {"token": "[redacted]", "Password": "[redacted]", "nested": {"pasted": "[redacted]", "ok": 1},
+                   "list": [{"access_code": "[redacted]"}], "email": "e"}
 
 
-class _FakeGcp:
-    def __init__(self):
-        self.k = LocalKms({"g": b"\x09" * 32}, "g")
-
-    def encrypt(self, request):
-        assert request["additional_authenticated_data"]
-        return type("R", (), {"ciphertext": self.k.wrap(request["plaintext"], request["additional_authenticated_data"])[1]})
-
-    def decrypt(self, request):
-        return type("R", (), {"plaintext": self.k.unwrap("g", request["ciphertext"], request["additional_authenticated_data"])})
-
-
-class _FakeAws:
-    def __init__(self):
-        self.k = LocalKms({"a": b"\x08" * 32}, "a")
-
-    def encrypt(self, KeyId, Plaintext, EncryptionContext):
-        return {"KeyId": KeyId, "CiphertextBlob": self.k.wrap(Plaintext, EncryptionContext["aad"].encode())[1]}
-
-    def decrypt(self, KeyId, CiphertextBlob, EncryptionContext):
-        return {"Plaintext": self.k.unwrap("a", CiphertextBlob, EncryptionContext["aad"].encode())}
+def test_confirmations_single_use_even_concurrently(tmp_path):
+    path = str(tmp_path / "s.db")
+    db = StateDb(path)
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    cid = db.add_confirmation({"op": "x"}, "sum", 60)
+    got = []
+    dbs = [StateDb(path) for _ in range(6)]
+    ts = [threading.Thread(target=lambda d=d: got.append(d.take_confirmation(cid))) for d in dbs]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert sum(1 for row, _ in got if row) == 1
+    assert db.take_confirmation("cf_nope") == (None, "Unknown confirmation_id.")
+    old = db.add_confirmation({}, "s", 15)
+    db._x("UPDATE confirmations SET expires_at=? WHERE id=?", (time.time() - 1, old))
+    assert db.take_confirmation(old)[1].startswith("That confirmation expired")
 
 
-@pytest.mark.parametrize("kms", [GcpKms("projects/p/locations/l/keyRings/r/cryptoKeys/k", client=_FakeGcp()),
-                                 AwsKms("arn:aws:kms:us-east-1:1:key/x", client=_FakeAws())])
-def test_cloud_kms_adapters_with_fake_clients(kms):
-    blob = seal(kms, {"token": "t"}, link_aad("u1"))
-    assert open_sealed(kms, blob, link_aad("u1")) == {"token": "t"}
-    with pytest.raises(KmsError):
-        open_sealed(kms, blob, link_aad("u2"))
-
-
-# ---------------- store
-def test_store_codes_tokens_confirmations(tmp_path):
-    s = Store(str(tmp_path / "t.db"))
-    uid = s.upsert_user("A@x.com", "sl1")
-    assert s.upsert_user("a@x.com", "sl1") == uid
-    code = s.add_code(client_id="c", user_id=uid, redirect_uri="r", code_challenge="x", scope="sauna", resource="m")
-    row, replay = s.consume_code(code)
-    assert row and not replay
-    t = s.issue_tokens(user_id=uid, client_id="c", scope="sauna", resource="m", access_ttl=60, refresh_ttl=60)
-    s.mark_code_family(row["code_hash"], t["family_id"])
-    assert s.consume_code(code) == (None, True)
-    assert s.token(t["access_token"], "access")["revoked"] == 1
-    assert s.token(t["access_token"], "refresh") is None                  # kinds don't cross
-    cf = s.add_confirmation(uid, {"op": "start"}, "sum", 60)
-    assert s.take_confirmation(cf, "someone-else") == (None, "Unknown confirmation_id.")
-    assert s.take_confirmation(cf, uid)[0]["action"] == {"op": "start"}
-    assert s.take_confirmation(cf, uid)[1].startswith("That confirmation was already used")
-    raw = open(tmp_path / "t.db", "rb").read()
-    assert t["access_token"].encode() not in raw and code.encode() not in raw
-
-
-def test_audit_scrub():
-    out = scrub({"tool": "x", "args": {"password": "p", "temp_f": 120}, "access_token": "t", "nested": [{"pasted": "s"}]})
-    assert out == {"tool": "x", "args": {"password": "[redacted]", "temp_f": 120}, "access_token": "[redacted]", "nested": [{"pasted": "[redacted]"}]}
-
-
-# ---------------- config / rate limit
-BASE_ENV = {"SH_BASE_URL": "https://sauna.example.com", "SUNLIGHTEN_AUTH_URL": "https://a", "SUNLIGHTEN_API_URL": "https://b",
-            "SUNLIGHTEN_GQL_URL": "https://c/v1/graphql", "SUNLIGHTEN_MQTT_URL": "wss://d:8083/mqtt"}
-
-
-def test_config():
-    s = Settings.from_env(BASE_ENV)
-    assert s.mcp_url == "https://sauna.example.com/mcp" and s.max_temp_f == 150 and s.max_duration_min == 60
-    with pytest.raises(ConfigError):
-        Settings.from_env(BASE_ENV | {"SH_BASE_URL": "http://sauna.example.com"})
-    assert Settings.from_env(BASE_ENV | {"SH_BASE_URL": "http://localhost:8080"}).base_url == "http://localhost:8080"
-    with pytest.raises(ConfigError):
-        Settings.from_env(BASE_ENV | {"SH_MAX_TEMP_F": "200"})              # above Sunlighten's 167F ceiling
-    with pytest.raises(ConfigError):
-        Settings.from_env({k: v for k, v in BASE_ENV.items() if k != "SUNLIGHTEN_MQTT_URL"})
-    with pytest.raises(ConfigError):
-        Settings.from_env(BASE_ENV | {"SUNLIGHTEN_MQTT_URL": "https://d"})
-
-
-def test_rate_limiter(monkeypatch):
+def test_rate_hit_bucket(tmp_path, monkeypatch):
+    db = StateDb(str(tmp_path / "s.db"))
     now = [1000.0]
-    monkeypatch.setattr(time, "monotonic", lambda: now[0])
-    rl = RateLimiter()
-    assert [rl.hit("k", 2) for _ in range(3)][:2] == [0.0, 0.0]
-    assert rl.hit("k", 2) > 0
-    now[0] += 30
-    assert rl.hit("k", 2) == 0.0
-    assert rl.hit("other", 2) == 0.0
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    assert [db.rate_hit("k", 3) for _ in range(3)] == [0, 0, 0]
+    wait = db.rate_hit("k", 3)
+    assert 19 < wait <= 20
+    now[0] += 20.5
+    assert db.rate_hit("k", 3) == 0 and db.rate_hit("other", 3) == 0
+
+
+def test_audit_is_scrubbed(tmp_path):
+    db = StateDb(str(tmp_path / "s.db"))
+    db.audit("signed_in", email="a@x", token="SECRET-T", password="SECRET-P")
+    rows = db.audit_rows(10)
+    assert rows[0]["event"] == "signed_in" and "SECRET" not in json.dumps(rows)
+
+
+# ---------------- config
+def test_config_defaults_and_validation():
+    s = Settings.from_env({})
+    assert (s.max_temp_f, s.max_duration_min, s.max_preheat_min) == (150, 60, 30)
+    assert s.home == DEFAULT_HOME and s.creds_path == os.path.join(DEFAULT_HOME, "credentials.json")
+    assert not any(seg in DEFAULT_HOME.split("/") for seg in ("dist", "build", "out", "coverage", "target", ".cache"))
+    assert Settings.from_env({"SUNLIGHTEN_MAX_TEMP_F": "140", "SUNLIGHTEN_MCP_HOME": "~/x"}).max_temp_f == 140
+    for bad in ({"SUNLIGHTEN_MAX_TEMP_F": "200"}, {"SUNLIGHTEN_MAX_DURATION_MIN": "abc"}, {"SUNLIGHTEN_MAX_PREHEAT_MIN": "61"},
+                {"SUNLIGHTEN_API_URL": "ftp://x"}, {"SUNLIGHTEN_MQTT_URL": "https://x"}, {"SUNLIGHTEN_MCP_PORT": "80"}):
+        with pytest.raises(ConfigError):
+            Settings.from_env(bad)

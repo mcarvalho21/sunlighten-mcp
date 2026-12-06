@@ -1,24 +1,20 @@
 [project]
-name = "sunlighten-hosted-mcp"
-version = "0.1.0"
-description = "Private, invite-only hosted MCP connector for Sunlighten saunas (per-user, OAuth 2.1)."
-requires-python = ">=3.12"
+name = "sunlighten-mcp"
+version = "0.2.0"
+description = "Self-run, single-user MCP connector for Sunlighten saunas (stdio or localhost HTTP)."
+requires-python = ">=3.11"
 dependencies = [
   "starlette>=0.46",
-  "uvicorn[standard]>=0.34",
+  "uvicorn>=0.34",
   "httpx>=0.28",
-  "cryptography>=43",
   "websockets>=14",
 ]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-asyncio>=0.25", "mcp>=1.10"]
-gcp = ["google-cloud-kms>=3"]
-aws = ["boto3>=1.35"]
 
 [project.scripts]
-sunlighten-hosted = "sunlighten_hosted.__main__:main"
-sunlighten-admin = "sunlighten_hosted.admin:main"
+sunlighten-mcp = "sunlighten_mcp.cli:main"
 
 [build-system]
 requires = ["setuptools>=69"]
