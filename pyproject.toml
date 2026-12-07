@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8", "pytest-asyncio>=0.25", "mcp>=1.10"]
+test = ["pytest>=8", "pytest-asyncio>=0.25", "mcp>=1.10", "hypothesis>=6.100", "mypy>=1.13"]
 
 [project.scripts]
 sunlighten-mcp = "sunlighten_mcp.cli:main"
@@ -28,3 +28,12 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["src", "tests"]
+
+
+[tool.mypy]
+python_version = "3.11"
+packages = ["sunlighten_mcp"]
+mypy_path = "src"
+ignore_missing_imports = true
+warn_unused_ignores = false
+no_implicit_optional = true

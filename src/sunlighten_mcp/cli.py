@@ -77,6 +77,8 @@ async def list_saunas_readonly(cfg: Settings) -> dict:
         r = await d.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_saunas", "arguments": {}}})
     finally:
         await d.close()
+    if not r or "result" not in r:
+        return {"ok": False, "result": "no response"}
     res = r["result"]
     return {"ok": not res["isError"], "result": res.get("structuredContent") or res["content"][0]["text"]}
 

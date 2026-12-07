@@ -1,14 +1,19 @@
 """Async per-call Sunlighten REST + GraphQL client. Holds no user state; the token is passed per call."""
 from __future__ import annotations
 
+import asyncio
 import json
 
 import httpx
 
+from sunlighten_mcp import __version__
 from .protocol import (GQL_CUSTOM_PROGRAMS, GQL_SCHEDULES, MAX_PROGRAMS, MAX_SCHEDULES, clamp_int, clean_str,
                        norm_custom_program, normalize_sauna_id)
 
 MAX_HTTP_BYTES = 2 * 1024 * 1024
+RETRYABLE_STATUS = frozenset({502, 503, 504})
+MAX_ATTEMPTS = 3
+RETRY_BASE_SEC = 0.02
 
 
 class UpstreamAuthExpired(Exception):
@@ -28,29 +33,40 @@ class SunlightenApi:
                  transport: httpx.AsyncBaseTransport | None = None):
         self.auth_url, self.api_url, self.gql_url = auth_url.rstrip("/"), api_url.rstrip("/"), gql_url
         self._client = httpx.AsyncClient(timeout=timeout, transport=transport, follow_redirects=False,
-                                         headers={"Accept": "application/json", "User-Agent": "sunlighten-hosted-mcp/0.1"})
+                                         headers={"Accept": "application/json", "User-Agent": f"sunlighten-mcp/{__version__}"})
 
     async def aclose(self) -> None:
         await self._client.aclose()
 
     async def _json(self, method: str, url: str, body: dict | None = None, token: str | None = None) -> dict:
         headers = {"Authorization": f"Bearer {token}"} if token else {}
-        try:
-            resp = await self._client.request(method, url, json=body, headers=headers)
-        except httpx.HTTPError as exc:
-            raise UpstreamError(f"Network error talking to Sunlighten ({exc.__class__.__name__})") from None
-        if resp.status_code == 401:
-            raise UpstreamAuthExpired("Sunlighten session expired (HTTP 401)")
-        if len(resp.content) > MAX_HTTP_BYTES:
-            raise UpstreamError("Response exceeded size limit")
-        try:
-            obj = resp.json() if resp.content else {}
-        except (json.JSONDecodeError, ValueError):
-            raise UpstreamError(f"Invalid response from Sunlighten (HTTP {resp.status_code})") from None
-        if resp.status_code >= 400:
-            msg = obj.get("value") or obj.get("message") or obj.get("error") if isinstance(obj, dict) else None
-            raise UpstreamError(clean_str(msg, 200) if msg else f"HTTP {resp.status_code}")
-        return obj if isinstance(obj, dict) else {}
+        last_err: Exception | None = None
+        for attempt in range(MAX_ATTEMPTS):
+            try:
+                resp = await self._client.request(method, url, json=body, headers=headers)
+            except httpx.HTTPError as exc:
+                last_err = UpstreamError(f"Network error talking to Sunlighten ({exc.__class__.__name__})")
+                if attempt + 1 >= MAX_ATTEMPTS:
+                    raise last_err from None
+                await asyncio.sleep(RETRY_BASE_SEC * (2 ** attempt))
+                continue
+            if resp.status_code in RETRYABLE_STATUS and attempt + 1 < MAX_ATTEMPTS:
+                last_err = UpstreamError(f"HTTP {resp.status_code}")
+                await asyncio.sleep(RETRY_BASE_SEC * (2 ** attempt))
+                continue
+            if resp.status_code == 401:
+                raise UpstreamAuthExpired("Sunlighten session expired (HTTP 401)")
+            if len(resp.content) > MAX_HTTP_BYTES:
+                raise UpstreamError("Response exceeded size limit")
+            try:
+                obj = resp.json() if resp.content else {}
+            except (json.JSONDecodeError, ValueError):
+                raise UpstreamError(f"Invalid response from Sunlighten (HTTP {resp.status_code})") from None
+            if resp.status_code >= 400:
+                msg = obj.get("value") or obj.get("message") or obj.get("error") if isinstance(obj, dict) else None
+                raise UpstreamError(clean_str(msg, 200) if msg else f"HTTP {resp.status_code}")
+            return obj if isinstance(obj, dict) else {}
+        raise last_err or UpstreamError("Sunlighten request failed")
 
     async def login(self, email: str, password: str) -> tuple[str, str]:
         """Return (user_id, token)."""

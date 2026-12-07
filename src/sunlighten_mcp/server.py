@@ -64,7 +64,7 @@ class Dispatcher:
             return ok({method.split("/")[0]: []})
         if method != "tools/call":
             return err(-32601, f"Method not found: {method}")
-        name, args = params.get("name"), params.get("arguments") or {}
+        name, args = params.get("name") or "", params.get("arguments") or {}
         tdef = self.by_name.get(name)
         if not tdef:
             return err(-32602, f"Unknown tool: {name}")

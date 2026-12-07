@@ -10,4 +10,5 @@ jobs:
         with: {python-version: "3.13"}
       - run: pip install -e '.[test]' ruff
       - run: ruff check src tests --select E,F,W,B --ignore E501,E701,E702,B008
+      - run: mypy src/sunlighten_mcp
       - run: python -m pytest -q

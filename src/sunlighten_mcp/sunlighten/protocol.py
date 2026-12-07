@@ -215,10 +215,12 @@ def default_wire_state(sauna_id: str, email: str) -> dict:
 def clone_wire_state(state: dict, sauna_id: str, email: str) -> dict:
     if not isinstance(state, dict):
         return default_wire_state(sauna_id, email)
-    prog = state.get("Program") if isinstance(state.get("Program"), dict) else {}
-    dur = prog.get("duration") if isinstance(prog.get("duration"), dict) else {}
+    raw_prog, raw_meta = state.get("Program"), state.get("MetaData")
+    prog: dict = raw_prog if isinstance(raw_prog, dict) else {}
+    raw_dur = prog.get("duration")
+    dur: dict = raw_dur if isinstance(raw_dur, dict) else {}
     heaters = prog.get("heaters")
-    meta = state.get("MetaData") if isinstance(state.get("MetaData"), dict) else {}
+    meta: dict = raw_meta if isinstance(raw_meta, dict) else {}
     return {
         "lights": norm_lights(state.get("lights")),
         "Program": {
@@ -272,7 +274,7 @@ def encode_varint(n: int) -> bytes:
             return bytes(out)
 
 
-def decode_varint(buf: bytes, offset: int) -> tuple[int | None, int]:
+def decode_varint(buf: bytes | bytearray, offset: int) -> tuple[int | None, int]:
     mult, val, pos = 1, 0, offset
     for _ in range(4):
         if pos >= len(buf):

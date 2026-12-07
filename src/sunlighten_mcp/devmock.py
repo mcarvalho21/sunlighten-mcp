@@ -176,7 +176,8 @@ class MockSunlighten:
         if not sim or not sim.online:
             return
         cmd = msg.get("cmd")
-        st = msg.get("state") if isinstance(msg.get("state"), dict) else {}
+        raw_st = msg.get("state")
+        st: dict = raw_st if isinstance(raw_st, dict) else {}
         if cmd == "set_initialState":
             await self._deliver(f"acp/{sid}/out", {"cmd": "set_initialState", "state": sim.state,
                                                    "deviceInfo": {"appVersion": "mock-1.0", "localIp": "10.0.0.9"}})

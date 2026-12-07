@@ -43,12 +43,12 @@ class MqttWsClient:
         self.close_reason = ""
 
     async def connect(self) -> None:
-        kw = {"subprotocols": ["mqtt"], "max_size": 512 * 1024, "open_timeout": self.connect_timeout,
-              "ping_interval": None, "compression": None}
-        if self.url.startswith("wss://"):
-            kw["ssl"] = self.ssl_context or ssl.create_default_context()
+        ssl_opt = (self.ssl_context or ssl.create_default_context()) if self.url.startswith("wss://") else None
         try:
-            self._ws = await websockets.connect(self.url, **kw)
+            self._ws = await websockets.connect(
+                self.url, subprotocols=["mqtt"],  # type: ignore[list-item]
+                max_size=512 * 1024,
+                open_timeout=self.connect_timeout, ping_interval=None, compression=None, ssl=ssl_opt)
             await self._ws.send(P.build_connect(self.client_id, self.username, self._password, self.keepalive))
             connack = await asyncio.wait_for(self._read_packet(), self.connect_timeout)
         except (OSError, websockets.WebSocketException, asyncio.TimeoutError) as exc:
@@ -84,7 +84,7 @@ class MqttWsClient:
                     if not parsed:
                         continue
                     topic, pid, payload = parsed
-                    if pid is not None and (flags >> 1) & 3 == 1:
+                    if pid is not None and (flags >> 1) & 3 == 1 and self._ws is not None:
                         await self._ws.send(P.build_puback(pid))
                     try:
                         r = self.on_message(topic, payload)
@@ -104,7 +104,8 @@ class MqttWsClient:
         with contextlib.suppress(Exception):
             while self.connected:
                 await asyncio.sleep(self.keepalive * 0.65)
-                await self._ws.send(P.PINGREQ)
+                if self._ws is not None:
+                    await self._ws.send(P.PINGREQ)
 
     def _next_pid(self) -> int:
         pid = self._packet_id
@@ -112,12 +113,12 @@ class MqttWsClient:
         return pid
 
     async def subscribe(self, topic: str) -> None:
-        if not self.connected:
+        if not self.connected or self._ws is None:
             raise MqttError("MQTT not connected")
         await self._ws.send(P.build_subscribe(self._next_pid(), topic))
 
     async def publish(self, topic: str, payload: str | bytes) -> None:
-        if not self.connected:
+        if not self.connected or self._ws is None:
             raise MqttError("MQTT not connected")
         await self._ws.send(P.build_publish(topic, payload.encode() if isinstance(payload, str) else payload))
 

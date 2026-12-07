@@ -125,11 +125,18 @@ class Tools:
             raise ToolError(f"Sauna '{P.clean_str(ref, 60)}': {'ambiguous' if hit else 'not on your account'}. Your saunas: {avail}")
         return hit[0]
 
+    @staticmethod
+    def _program_known_locally(ref: object) -> bool:
+        r = str(ref or "quick").strip().lower()
+        if r in P.PROGRAM_BY_KEY or r in {"", "quick"}:
+            return True
+        return any(str(v["fullTitle"]).lower() == r or str(k) == r for k, v in P.PRESET_PROGRAMS.items())
+
     def _program(self, us: Session, ref, minutes, temp_f, preheat) -> dict:
         r = str(ref or "quick").strip().lower()
         pid = P.PROGRAM_BY_KEY.get(r)
         if pid is None:
-            pid = next((k for k, v in P.PRESET_PROGRAMS.items() if v["fullTitle"].lower() == r or str(k) == r), None)
+            pid = next((k for k, v in P.PRESET_PROGRAMS.items() if str(v["fullTitle"]).lower() == r or str(k) == r), None)
         if pid == 7:
             if preheat not in (None, 0):
                 raise ToolError("Quick Mode has no preheat; leave preheat_min out.")
@@ -171,7 +178,7 @@ class Tools:
                                 "max_preheat_min": self.cfg.max_preheat_min, "start_and_heat_need_confirmation": True},
                 "sign_in_help": ("If not signed in or expired: have the user open "
                                  f"{self.cfg.auth_url}/google, sign in with Google, and copy the sunlighten:// link the browser "
-                                 "is sent to; then pipe it into `sunlighten-mcp sign-in --google` on this computer (see SETUP.md).")}
+                                 "is sent to; then set SUNLIGHTEN_REDIRECT_URL to that link (do not echo it) and run `sunlighten-mcp sign-in --google` (see SETUP.md).")}
 
     async def t_list_saunas(self, us, a):
         await us.ensure_mqtt()
@@ -195,18 +202,26 @@ class Tools:
                 "schedules": [s | {"sauna_id": s["sauna_id"]} for s in us.schedules if s["sauna_id"] in us.saunas]}
 
     async def t_start_session(self, us, a):
-        await us.ensure_mqtt()
-        s = self._resolve(us, a.get("sauna"))
-        prog = self._program(us, a.get("program"), a.get("minutes"), a.get("temp_f"), a.get("preheat_min"))
-        self._check_caps(prog["temp_c"], prog["minutes"], prog["preheat"])
+        # Check caps on locally-known programs before any network call, so an over-cap
+        # request never reaches Sunlighten (REST, GraphQL, or MQTT).
+        if self._program_known_locally(a.get("program")):
+            prog = self._program(us, a.get("program"), a.get("minutes"), a.get("temp_f"), a.get("preheat_min"))
+            self._check_caps(prog["temp_c"], prog["minutes"], prog["preheat"])
+            await us.ensure_account()
+            s = self._resolve(us, a.get("sauna"))
+        else:
+            await us.ensure_account()
+            s = self._resolve(us, a.get("sauna"))
+            prog = self._program(us, a.get("program"), a.get("minutes"), a.get("temp_f"), a.get("preheat_min"))
+            self._check_caps(prog["temp_c"], prog["minutes"], prog["preheat"])
         summary = (f"Start {prog['name']} on {s.name}: {prog['minutes']} min at {P.c_to_f(prog['temp_c'])}°F"
                    + (f", {prog['preheat']} min preheat" if prog["preheat"] else "") + ".")
         return self._pending(us, {"op": "start", "sauna_id": s.id, **prog}, summary)
 
     async def t_set_temperature(self, us, a):
+        temp_c = self._temp_c(a.get("temp_f"))
         await us.ensure_mqtt()
         s = self._resolve(us, a.get("sauna"))
-        temp_c = self._temp_c(a.get("temp_f"))
         if s.running() and s.program_id() not in (6, 7):
             raise ToolError("Temperature can only be changed during Quick Mode or custom programs.")
         return self._pending(us, {"op": "set_temp", "sauna_id": s.id, "temp_c": temp_c},

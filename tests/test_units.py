@@ -146,3 +146,15 @@ def test_google_link_prefers_env(monkeypatch):
     assert google_link_text() == "from-stdin"
     monkeypatch.delenv(REDIRECT_ENV, raising=False)
     assert google_link_text() == "from-stdin"
+
+
+def test_update_refuses_to_clobber_corrupt_file(tmp_path):
+    path = str(tmp_path / "st" / "credentials.json")
+    c = Credentials(path)
+    c.save({"token": "t1", "email": "a@x"})
+    open(path, "w").write("{not json")
+    with pytest.raises(OSError, match="unreadable"):
+        c.update(status="needs_relink")
+    assert open(path).read() == "{not json"          # original bytes left in place
+    assert c.load() is None
+    assert c.clear() is True and c.clear() is False   # logout is idempotent

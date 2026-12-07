@@ -47,7 +47,7 @@ class Credentials:
             return None
         return data if isinstance(data, dict) and data.get("token") else None
 
-    def mtime(self) -> float:
+    def mtime(self) -> int:
         try:
             return os.stat(self.path).st_mtime_ns
         except OSError:
@@ -72,7 +72,10 @@ class Credentials:
             raise
 
     def update(self, **kw) -> None:
-        cur = self.load() or {}
+        cur = self.load()
+        if cur is None and os.path.exists(self.path):
+            raise OSError("credentials file exists but is unreadable; refusing to overwrite it")
+        cur = cur or {}
         cur.update(kw)
         self.save(cur)
 
@@ -122,7 +125,8 @@ class StateDb:
         self._x("INSERT INTO audit (ts,event,detail) VALUES (?,?,?)", (time.time(), event, json.dumps(scrub(detail), default=str)))
 
     def audit_rows(self, limit: int = 100, event: str | None = None) -> list[dict]:
-        sql, args = "SELECT * FROM audit", []
+        sql = "SELECT * FROM audit"
+        args: list = []
         if event:
             sql += " WHERE event=?"
             args.append(event)

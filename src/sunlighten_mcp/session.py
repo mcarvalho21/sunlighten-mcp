@@ -140,7 +140,7 @@ class Session:
         self.creds_file = Credentials(cfg.creds_path)
         self.lock = asyncio.Lock()
         self._creds: dict = {}
-        self._creds_mtime = -1
+        self._creds_mtime: int = -1
         self.email = self.sl_user_id = ""
         self.saunas: dict[str, Sauna] = {}
         self.order: list[str] = []
@@ -285,6 +285,8 @@ class Session:
             await asyncio.wait_for(asyncio.gather(*(s.seen.wait() for s in self.saunas.values())), self.cfg.mqtt_probe_wait_sec)
 
     async def _subscribe_all(self) -> None:
+        if not self.mqtt:
+            return
         for sid in self.order:
             await self.mqtt.subscribe(f"acp/{sid}/out")
             await self.mqtt.subscribe(f"acp/{sid}/status")
