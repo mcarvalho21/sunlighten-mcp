@@ -158,3 +158,36 @@ def test_update_refuses_to_clobber_corrupt_file(tmp_path):
     assert open(path).read() == "{not json"          # original bytes left in place
     assert c.load() is None
     assert c.clear() is True and c.clear() is False   # logout is idempotent
+
+
+def test_mqtt_proxy_selection(monkeypatch):
+    from sunlighten_mcp.sunlighten.mqtt import proxy_for_connect
+
+    # Isolate from the box environment.
+    for k in (
+        "SUNLIGHTEN_MQTT_PROXY", "SAND_EGRESS_TUNNEL_PROXY_ADDR",
+        "WSS_PROXY", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy",
+        "HTTP_PROXY", "http_proxy",
+    ):
+        monkeypatch.delenv(k, raising=False)
+
+    prod = "wss://prod-mqtt.api.sunlighten.com:8083/mqtt"
+    local = "ws://127.0.0.1:9/mqtt"
+    assert proxy_for_connect(prod) is True
+    assert proxy_for_connect(local) is None
+    assert proxy_for_connect("ws://localhost:1883/mqtt") is None
+
+    monkeypatch.setenv("SAND_EGRESS_TUNNEL_PROXY_ADDR", "127.0.0.1:8791")
+    assert proxy_for_connect(prod) == "http://127.0.0.1:8791"
+    assert proxy_for_connect(local) is None  # never proxy loopback, even on a box
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://corp-proxy:8080")
+    assert proxy_for_connect(prod) is True  # standard env wins; websockets reads it
+    monkeypatch.delenv("HTTPS_PROXY")
+
+    monkeypatch.setenv("SUNLIGHTEN_MQTT_PROXY", "direct")
+    assert proxy_for_connect(prod) is None
+    monkeypatch.setenv("SUNLIGHTEN_MQTT_PROXY", "http://explicit:9999")
+    assert proxy_for_connect(prod) == "http://explicit:9999"
+    monkeypatch.setenv("SUNLIGHTEN_MQTT_PROXY", "10.0.0.2:3128")
+    assert proxy_for_connect(prod) == "http://10.0.0.2:3128"

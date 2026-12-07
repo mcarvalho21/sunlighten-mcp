@@ -8,6 +8,8 @@ import os
 import ssl
 from collections import deque
 from collections.abc import Awaitable, Callable
+from typing import Literal
+from urllib.parse import urlparse
 
 import websockets
 from websockets.asyncio.client import ClientConnection
@@ -17,6 +19,37 @@ from . import protocol as P
 log = logging.getLogger(__name__)
 
 OnMessage = Callable[[str, bytes], Awaitable[None] | None]
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
+_STD_PROXY_VARS = (
+    "WSS_PROXY", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy",
+    "HTTP_PROXY", "http_proxy",
+)
+
+
+def proxy_for_connect(url: str) -> str | Literal[True] | None:
+    """Return the `proxy` argument for :func:`websockets.connect`.
+
+    ``None`` connects directly (loopback URLs, or ``SUNLIGHTEN_MQTT_PROXY=direct``).
+    ``True`` lets websockets use standard ``HTTP(S)_PROXY`` environment variables.
+    A string is an explicit proxy URL. On Grok Bot boxes, that falls back to
+    ``SAND_EGRESS_TUNNEL_PROXY_ADDR`` so MQTT on port 8083 can leave the box
+    (direct connections to that port are reset by the egress path).
+    """
+    override = os.environ.get("SUNLIGHTEN_MQTT_PROXY", "").strip()
+    if override.lower() in {"none", "off", "direct", "0"}:
+        return None
+    if override:
+        return override if "://" in override else f"http://{override}"
+    host = (urlparse(url).hostname or "").lower()
+    if host in _LOOPBACK_HOSTS:
+        return None
+    if any(os.environ.get(k) for k in _STD_PROXY_VARS):
+        return True
+    sand = os.environ.get("SAND_EGRESS_TUNNEL_PROXY_ADDR", "").strip()
+    if sand:
+        return sand if "://" in sand else f"http://{sand}"
+    return True
 
 
 class MqttAuthRejected(Exception):
@@ -48,7 +81,8 @@ class MqttWsClient:
             self._ws = await websockets.connect(
                 self.url, subprotocols=["mqtt"],  # type: ignore[list-item]
                 max_size=512 * 1024,
-                open_timeout=self.connect_timeout, ping_interval=None, compression=None, ssl=ssl_opt)
+                open_timeout=self.connect_timeout, ping_interval=None, compression=None, ssl=ssl_opt,
+                proxy=proxy_for_connect(self.url))
             await self._ws.send(P.build_connect(self.client_id, self.username, self._password, self.keepalive))
             connack = await asyncio.wait_for(self._read_packet(), self.connect_timeout)
         except (OSError, websockets.WebSocketException, asyncio.TimeoutError) as exc:
