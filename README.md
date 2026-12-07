@@ -9,6 +9,9 @@ agent captures the redirect, stores credentials at mode 0600, and never shows yo
 > Sunlighten's API is **unofficial** (reverse-engineered from their app). It can change or break
 > without notice. This project isn't affiliated with Sunlighten.
 
+The Sunlighten protocol code was ported from Marco's
+[omarchy-sunlighten](https://github.com/mcarvalho21/omarchy-sunlighten) plugin.
+
 - **Step-by-step for a bot:** [SETUP.md](SETUP.md). There's also a drop-in skill at
   [skills/sunlighten-sauna-setup/SKILL.md](skills/sunlighten-sauna-setup/SKILL.md).
 - **One-command install:** `./install.sh`. It's idempotent, so you can re-run it after a box refresh.
