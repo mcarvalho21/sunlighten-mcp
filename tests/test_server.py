@@ -56,8 +56,10 @@ async def test_sign_in_rejects_bad_input(env):
     tok = env.mock.mint(ALICE)
     with pytest.raises(LinkError):                              # tampered signature
         await do_sign_in(cfg, google_text=tok[:-4] + "AAAA")
-    with pytest.raises(LinkError):                              # URL email doesn't match the signed token
-        await do_sign_in(cfg, google_text=f"sunlighten://login?token={tok}&emailId={BOB}")
+    # URL email is untrusted; identity comes from the API (token), like the daemon
+    r = await do_sign_in(cfg, google_text=f"sunlighten://login?token={tok}&emailId={BOB}")
+    assert r["email"] == ALICE
+    Credentials(cfg.creds_path).clear()
     with pytest.raises(LinkError):
         await do_sign_in(cfg, email=BOB, password="wrong")
     assert Credentials(cfg.creds_path).load() is None
