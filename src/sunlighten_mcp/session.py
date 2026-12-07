@@ -20,8 +20,9 @@ from .sunlighten.mqtt import MqttAuthRejected, MqttError, MqttWsClient, make_cli
 
 log = logging.getLogger(__name__)
 ACCOUNT_TTL = 300.0
-RELINK = ("Sunlighten sign-in {why}. Ask the user for a fresh Sunlighten Google sign-in link (the sunlighten:// "
-          "link) or their email and password, then run `sunlighten-mcp sign-in` on this computer (see SETUP.md).")
+RELINK = ("Sunlighten sign-in {why}. Repeat the Google sign-in in SETUP.md: open the Google page, have the "
+          "user approve (and enter a security code if asked), capture the redirect without displaying it, "
+          "then run `sunlighten-mcp sign-in --google` (or sign in with email and password).")
 
 
 class RelinkRequired(Exception):

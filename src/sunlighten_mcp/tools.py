@@ -176,9 +176,12 @@ class Tools:
         return {"account": us.creds_status(), "cloud_connection": us.mqtt_status,
                 "safety_caps": {"max_temp_f": self.cfg.max_temp_f, "max_duration_min": self.cfg.max_duration_min,
                                 "max_preheat_min": self.cfg.max_preheat_min, "start_and_heat_need_confirmation": True},
-                "sign_in_help": ("If not signed in or expired: have the user open "
-                                 f"{self.cfg.auth_url}/google, sign in with Google, and copy the sunlighten:// link the browser "
-                                 "is sent to; then set SUNLIGHTEN_REDIRECT_URL to that link (do not echo it) and run `sunlighten-mcp sign-in --google` (see SETUP.md).")}
+                "sign_in_help": ("If not signed in or expired: open "
+                                 f"{self.cfg.auth_url}/google in a browser you control, have the user approve Google "
+                                 "sign-in (tap the account, and enter a security code if Google asks), capture the "
+                                 "login redirect to a mode-0600 file without displaying it, set SUNLIGHTEN_REDIRECT_URL "
+                                 "from that file (do not echo it), run `sunlighten-mcp sign-in --google`, then shred "
+                                 "the file (see SETUP.md).")}
 
     async def t_list_saunas(self, us, a):
         await us.ensure_mqtt()

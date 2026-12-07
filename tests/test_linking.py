@@ -53,7 +53,7 @@ async def test_google_shaped_url_and_token_are_rejected_without_calling_the_api(
     )
     for text in cases:
         api.calls.clear()
-        with pytest.raises(LinkError, match="sunlighten://"):
+        with pytest.raises(LinkError, match="intermediate Google"):
             await verify_google_paste(api, text)
         assert api.calls == [], text
         assert google_intermediate_reason(text)

@@ -2,7 +2,9 @@
 
 A **self-run, single-user** MCP connector for your own Sunlighten (mPulse) saunas. Your AI agent
 (for example a Grok Bot) runs it on its own computer, signs in to *your* Sunlighten account, and
-registers it as a local MCP server. There's no hosting, no shared server and no other users.
+registers it as a local MCP server. There's no hosting, no shared server and no other users. You
+only approve Google sign-in (tap the account, and enter a security code if Google asks); the
+agent captures the redirect, stores credentials at mode 0600, and never shows you a login link.
 
 > Sunlighten's API is **unofficial** (reverse-engineered from their app). It can change or break
 > without notice. This project isn't affiliated with Sunlighten.
@@ -52,7 +54,7 @@ src/sunlighten_mcp/
   tools.py                    tools, caps, confirmation flow
   session.py                  the one signed-in account: REST/GraphQL + on-demand MQTT, re-auth
   state.py                    credentials file (0600, atomic) and SQLite state (confirmations, audit, rate limits)
-  linking.py                  verify a pasted Google link/token or email+password against Sunlighten
+  linking.py                  verify a captured Google redirect or email+password against Sunlighten
   sunlighten/                 protocol, REST/GraphQL client, MQTT-over-WebSocket client
   devmock.py                  local MOCK Sunlighten (REST, GraphQL, MQTT broker) for tests and dry runs
 tests/                        unit, server, HTTP, and clean-checkout install e2e (all against the mock)

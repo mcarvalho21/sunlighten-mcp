@@ -87,7 +87,7 @@ async def test_verify_accepts_wrapped_sunlighten_forms_and_rejects_junk():
         await verify_google_paste(api, "sunlighten://login?registered=false&token=x")
     with pytest.raises(LinkError, match="could not find a sauna account"):
         await verify_google_paste(api, "https://auth.sunlighten.com/google?unauthorized=true")
-    with pytest.raises(LinkError, match="sunlighten://"):
+    with pytest.raises(LinkError, match="intermediate Google"):
         await verify_google_paste(api, "https://accounts.google.com/o/oauth2/auth?access_token=aaa.bbb.ccc&scope=profile+email")
     assert api.calls == []
 

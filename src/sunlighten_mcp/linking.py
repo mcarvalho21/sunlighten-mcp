@@ -1,4 +1,4 @@
-"""Link a Sunlighten account: verify the pasted Google redirect/token or email+password with
+"""Link a Sunlighten account: verify a captured Google redirect/token or email+password with
 Sunlighten. Account identity comes from Sunlighten's get_user_details response."""
 from __future__ import annotations
 
@@ -27,9 +27,9 @@ _GOOGLE_HOST_SUFFIXES = (".google.com", ".googleapis.com", ".googleusercontent.c
 _GOOGLE_ISS_MARKERS = ("accounts.google.com", "googleapis.com", "//google.com/")
 _NOT_SUNLIGHTEN_REDIRECT = (
     "This looks like an intermediate Google sign-in URL or token, not the final Sunlighten "
-    "callback. After Google sign-in, copy the sunlighten://login?token=… link (from the address "
-    "bar or the 'open app?' prompt), set SUNLIGHTEN_REDIRECT_URL to that link (do not echo it), "
-    "and run sign-in --google again."
+    "login redirect. Recapture the redirect after Google approval (do not display it), set "
+    "SUNLIGHTEN_REDIRECT_URL from a mode-0600 temp file (do not echo it), run sign-in --google "
+    "again, then shred the file (see SETUP.md)."
 )
 
 
@@ -85,7 +85,7 @@ async def verify_google_paste(api: SunlightenApi, text: str) -> VerifiedAccount:
         raise LinkError(reason)
     email, uid, tok = P.parse_google_or_token_input(text)
     if not tok:
-        raise LinkError("No Sunlighten token found. Paste the full sunlighten:// link (or the token) from the Google sign-in.")
+        raise LinkError("No Sunlighten token found. Recapture the final login redirect after Google approval (see SETUP.md).")
     claims = P.decode_jwt_claims(tok)
     claim_email = str(claims.get("emailId") or claims.get("email") or "").strip().lower()
     claim_uid = str(claims.get("userId") or claims.get("uuid") or claims.get("sub") or "").strip()
@@ -95,7 +95,7 @@ async def verify_google_paste(api: SunlightenApi, text: str) -> VerifiedAccount:
     try:
         details = await api.get_user_details(email or "", uid or "", tok)
     except UpstreamAuthExpired:
-        raise LinkError("Sunlighten rejected that token (expired or invalid). Sign in with Google again and paste the new link.") from None
+        raise LinkError("Sunlighten rejected that token (expired or invalid). Sign in with Google again and recapture the login redirect (see SETUP.md).") from None
     except UpstreamError as exc:
         raise LinkError(f"Sunlighten error: {exc}") from None
     return _bind(details, email or "", uid or "", tok, None, "google",

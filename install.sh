@@ -38,6 +38,10 @@ sunlighten-mcp $("$HOME_DIR/bin/sunlighten-mcp" version) installed.
   launcher:  $HOME_DIR/bin/sunlighten-mcp
   state:     $HOME_DIR   (credentials.json stays here, mode 0600)
 Register the connector (stdio):  name=sunlighten  command=$HOME_DIR/bin/sunlighten-mcp  args=["stdio"]
-Next: set SUNLIGHTEN_REDIRECT_URL to the sunlighten:// link (do not echo it), then run:
-  $HOME_DIR/bin/sunlighten-mcp sign-in --google
+Next: see SETUP.md. Open https://auth.sunlighten.com/google in a browser you control, have the
+user approve Google sign-in (and enter a security code if Google asks), capture the login
+redirect into a mode-0600 file without displaying it, ingest it, then shred the file:
+  SUNLIGHTEN_REDIRECT_URL="\$(cat $HOME_DIR/redirect.txt)" \\
+    $HOME_DIR/bin/sunlighten-mcp sign-in --google
+  shred -u $HOME_DIR/redirect.txt
 DONE
