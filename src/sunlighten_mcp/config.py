@@ -16,7 +16,7 @@ class ConfigError(Exception):
     pass
 
 
-def _int(env, name, default, lo, hi):
+def _int(env, name, default, lo, hi, clamp_high: bool = False):
     raw = env.get(name)
     if raw in (None, ""):
         return default
@@ -24,6 +24,8 @@ def _int(env, name, default, lo, hi):
         v = int(raw)
     except ValueError:
         raise ConfigError(f"{name} must be an integer") from None
+    if clamp_high and v > hi:
+        v = hi
     if not lo <= v <= hi:
         raise ConfigError(f"{name} must be between {lo} and {hi}")
     return v
@@ -36,9 +38,9 @@ class Settings:
     api_url: str = "https://api.sunlighten.com"
     gql_url: str = "https://prod-graphql.api.sunlighten.com/v1/graphql"
     mqtt_url: str = "wss://prod-mqtt.api.sunlighten.com:8083/mqtt"
-    max_temp_f: int = 150
-    max_duration_min: int = 60
-    max_preheat_min: int = 30
+    max_temp_f: int = HARD_MAX_TEMP_F
+    max_duration_min: int = HARD_MAX_DURATION_MIN
+    max_preheat_min: int = HARD_MAX_PREHEAT_MIN
     confirm_ttl_sec: int = 120
     mqtt_idle_sec: int = 120
     mqtt_probe_wait_sec: float = 2.5
@@ -64,9 +66,9 @@ class Settings:
             api_url=(env.get("SUNLIGHTEN_API_URL") or d.api_url).rstrip("/"),
             gql_url=env.get("SUNLIGHTEN_GQL_URL") or d.gql_url,
             mqtt_url=env.get("SUNLIGHTEN_MQTT_URL") or d.mqtt_url,
-            max_temp_f=_int(env, "SUNLIGHTEN_MAX_TEMP_F", 150, 80, HARD_MAX_TEMP_F),
-            max_duration_min=_int(env, "SUNLIGHTEN_MAX_DURATION_MIN", 60, 1, HARD_MAX_DURATION_MIN),
-            max_preheat_min=_int(env, "SUNLIGHTEN_MAX_PREHEAT_MIN", 30, 0, HARD_MAX_PREHEAT_MIN),
+            max_temp_f=_int(env, "SUNLIGHTEN_MAX_TEMP_F", HARD_MAX_TEMP_F, 80, HARD_MAX_TEMP_F, clamp_high=True),
+            max_duration_min=_int(env, "SUNLIGHTEN_MAX_DURATION_MIN", HARD_MAX_DURATION_MIN, 1, HARD_MAX_DURATION_MIN, clamp_high=True),
+            max_preheat_min=_int(env, "SUNLIGHTEN_MAX_PREHEAT_MIN", HARD_MAX_PREHEAT_MIN, 0, HARD_MAX_PREHEAT_MIN, clamp_high=True),
             confirm_ttl_sec=_int(env, "SUNLIGHTEN_CONFIRM_TTL_SEC", 120, 15, 900),
             mqtt_idle_sec=_int(env, "SUNLIGHTEN_MQTT_IDLE_SEC", 120, 5, 3600),
             rl_tool_per_min=_int(env, "SUNLIGHTEN_RL_TOOL_PER_MIN", 30, 1, 10000),

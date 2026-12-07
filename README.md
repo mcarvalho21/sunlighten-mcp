@@ -29,10 +29,11 @@ agent captures the redirect, stores credentials at mode 0600, and never shows yo
 
 ## Safety
 
-- **Caps:** at most 150°F, 60-minute sessions and 30-minute preheat by default. You can lower or raise
-  them with `SUNLIGHTEN_MAX_TEMP_F`, `SUNLIGHTEN_MAX_DURATION_MIN` and `SUNLIGHTEN_MAX_PREHEAT_MIN`,
-  but never past the hard ceilings of 167°F, 360 min and 60 min. Temperatures are converted to whole
-  °C and always rounded *down*, so a request at the cap never exceeds it.
+- **Caps:** default to Sunlighten's own limits: 167°F, 360-minute sessions and 60-minute preheat.
+  You can lower them with `SUNLIGHTEN_MAX_TEMP_F`, `SUNLIGHTEN_MAX_DURATION_MIN` and
+  `SUNLIGHTEN_MAX_PREHEAT_MIN`. A value above the hard ceiling (167°F, 360 min, 60 min preheat) is
+  clamped to it. Temperatures are converted to whole °C and always rounded *down*, so a request at
+  the cap never exceeds it.
 - **Confirmation:** every start or heat command only returns a summary and a `confirmation_id`
   (single use, 120 s TTL). Nothing reaches the sauna until `confirm_action`, and the caps are checked
   again at that point.

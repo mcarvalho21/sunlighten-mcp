@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from sunlighten_mcp.config import DEFAULT_HOME, ConfigError, Settings
+from sunlighten_mcp.config import DEFAULT_HOME, HARD_MAX_DURATION_MIN, HARD_MAX_PREHEAT_MIN, HARD_MAX_TEMP_F, ConfigError, Settings
 from sunlighten_mcp.state import Credentials, StateDb, ensure_home, scrub
 from sunlighten_mcp.sunlighten import protocol as P
 
@@ -127,14 +127,27 @@ def test_audit_is_scrubbed(tmp_path):
 # ---------------- config
 def test_config_defaults_and_validation():
     s = Settings.from_env({})
-    assert (s.max_temp_f, s.max_duration_min, s.max_preheat_min) == (150, 60, 30)
+    assert (s.max_temp_f, s.max_duration_min, s.max_preheat_min) == (167, 360, 60)
+    assert (s.max_temp_f, s.max_duration_min, s.max_preheat_min) == (HARD_MAX_TEMP_F, HARD_MAX_DURATION_MIN, HARD_MAX_PREHEAT_MIN)
     assert s.home == DEFAULT_HOME and s.creds_path == os.path.join(DEFAULT_HOME, "credentials.json")
     assert not any(seg in DEFAULT_HOME.split("/") for seg in ("dist", "build", "out", "coverage", "target", ".cache"))
     assert Settings.from_env({"SUNLIGHTEN_MAX_TEMP_F": "140", "SUNLIGHTEN_MCP_HOME": "~/x"}).max_temp_f == 140
-    for bad in ({"SUNLIGHTEN_MAX_TEMP_F": "200"}, {"SUNLIGHTEN_MAX_DURATION_MIN": "abc"}, {"SUNLIGHTEN_MAX_PREHEAT_MIN": "61"},
+    for bad in ({"SUNLIGHTEN_MAX_DURATION_MIN": "abc"}, {"SUNLIGHTEN_MAX_TEMP_F": "79"},
                 {"SUNLIGHTEN_API_URL": "ftp://x"}, {"SUNLIGHTEN_MQTT_URL": "https://x"}, {"SUNLIGHTEN_MCP_PORT": "80"}):
         with pytest.raises(ConfigError):
             Settings.from_env(bad)
+
+
+def test_env_value_above_hard_max_is_clamped():
+    assert Settings.from_env({"SUNLIGHTEN_MAX_TEMP_F": "200"}).max_temp_f == HARD_MAX_TEMP_F
+    assert Settings.from_env({"SUNLIGHTEN_MAX_TEMP_F": "168"}).max_temp_f == HARD_MAX_TEMP_F
+    assert Settings.from_env({"SUNLIGHTEN_MAX_DURATION_MIN": "999"}).max_duration_min == HARD_MAX_DURATION_MIN
+    assert Settings.from_env({"SUNLIGHTEN_MAX_PREHEAT_MIN": "61"}).max_preheat_min == HARD_MAX_PREHEAT_MIN
+    # lowering still works; exact ceiling is accepted
+    assert Settings.from_env({"SUNLIGHTEN_MAX_TEMP_F": "150"}).max_temp_f == 150
+    assert Settings.from_env({"SUNLIGHTEN_MAX_TEMP_F": "167"}).max_temp_f == HARD_MAX_TEMP_F
+    assert Settings.from_env({"SUNLIGHTEN_MAX_DURATION_MIN": "360"}).max_duration_min == HARD_MAX_DURATION_MIN
+    assert Settings.from_env({"SUNLIGHTEN_MAX_PREHEAT_MIN": "60"}).max_preheat_min == HARD_MAX_PREHEAT_MIN
 
 
 def test_google_link_prefers_env(monkeypatch):

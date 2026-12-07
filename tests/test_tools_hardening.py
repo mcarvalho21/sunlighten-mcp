@@ -5,11 +5,13 @@ import json
 
 import pytest
 
-from conftest import ALICE
+from conftest import ALICE, mock_env
 from sunlighten_mcp.cli import do_sign_in
+from sunlighten_mcp.config import HARD_MAX_TEMP_F, Settings
 from sunlighten_mcp.server import Dispatcher
 from sunlighten_mcp.state import Credentials
 from sunlighten_mcp.sunlighten import protocol as P
+from sunlighten_mcp.tools import Tools
 from test_server import tool, wait_cmds
 
 
@@ -30,22 +32,26 @@ def snap(env):
 async def test_caps_at_below_and_above_never_touch_the_network(alice, env):
     """Explicit over-cap values and known presets are rejected locally, before REST or MQTT."""
     before = snap(env)
-    # at the cap: accepted, rounded down to a whole °C that does not exceed 150°F
-    pend, err = await tool(alice, "start_session", sauna="Alice Sauna", minutes=60, temp_f=150, preheat_min=0)
-    assert not err and pend["status"] == "confirmation_required" and "149°F" in pend["summary"]
+    # at Sunlighten's default caps: accepted, no MQTT yet
+    pend, err = await tool(alice, "start_session", sauna="Alice Sauna", minutes=360, temp_f=167, preheat_min=0)
+    assert not err and pend["status"] == "confirmation_required"
+    assert "167°F" in pend["summary"] and "360 min" in pend["summary"]
     assert env.mock.connect_count == before[1] and env.mock.commands == []   # confirmation does not open MQTT
+    pend, err = await tool(alice, "start_session", sauna="Alice Sauna", program="relax", preheat_min=60)
+    assert not err and "60 min preheat" in pend["summary"]
     # just below
-    pend, err = await tool(alice, "start_session", sauna="Alice Sauna", minutes=59, temp_f=149, preheat_min=30)
+    pend, err = await tool(alice, "start_session", sauna="Alice Sauna", minutes=359, temp_f=165, preheat_min=30)
     # preheat on Quick Mode is illegal (local)
     assert err and "preheat" in pend.lower()
-    pend, err = await tool(alice, "start_session", sauna="Alice Sauna", minutes=59, temp_f=149)
-    assert not err and "149°F" in pend["summary"] and "59 min" in pend["summary"]
-    # just above: no further details or MQTT
+    pend, err = await tool(alice, "start_session", sauna="Alice Sauna", minutes=359, temp_f=165)
+    assert not err and "165°F" in pend["summary"] and "359 min" in pend["summary"]
+    # just above default caps, plus invalid types: no MQTT commands or connects
     mid = snap(env)
-    for kw, frag in (({"minutes": 20, "temp_f": 151}, "cap"),
-                     ({"minutes": 61, "temp_f": 120}, "cap"),
-                     ({"program": "relax", "preheat_min": 31}, "cap"),
-                     ({"minutes": 60, "temp_f": 150.1}, "cap"),
+    for kw, frag in (({"minutes": 20, "temp_f": 168}, "cap"),
+                     ({"minutes": 20, "temp_f": 170}, "cap"),
+                     ({"minutes": 361, "temp_f": 120}, "cap"),
+                     ({"program": "relax", "preheat_min": 61}, "cap"),
+                     ({"minutes": 360, "temp_f": 167.1}, "cap"),
                      ({"minutes": 0, "temp_f": 120}, "between"),
                      ({"minutes": -5, "temp_f": 120}, "between"),
                      ({"minutes": 20, "temp_f": 79}, "at least 80"),
@@ -55,29 +61,75 @@ async def test_caps_at_below_and_above_never_touch_the_network(alice, env):
         msg, err = await tool(alice, "start_session", sauna="Alice Sauna", **kw)
         assert err and frag in msg, (kw, msg)
         assert snap(env)[0] == mid[0] and snap(env)[1] == mid[1], kw   # no MQTT commands or connects
-    # custom program over cap: may consult account (REST) but must not open MQTT or send a command
-    msg, err = await tool(alice, "start_session", sauna="Alice Sauna", program="Too Hot")
+    # set_temperature cap is local too (170 is over 167; 160 is now allowed by default)
+    msg, err = await tool(alice, "set_temperature", sauna="Alice Sauna", temp_f=170)
     assert err and "cap" in msg
+    assert env.mock.connect_count == before[1] and env.mock.commands == []
+
+
+async def test_default_caps_allow_167f_360min_and_preheat_60(alice, env):
+    before = snap(env)
+    pend, err = await tool(alice, "start_session", sauna="Alice Sauna", minutes=360, temp_f=167)
+    assert not err and pend["status"] == "confirmation_required"
+    assert "167°F" in pend["summary"] and "360 min" in pend["summary"]
+    pend, err = await tool(alice, "start_session", sauna="Alice Sauna", program="relax", preheat_min=60)
+    assert not err and "Relaxation" in pend["summary"] and "60 min preheat" in pend["summary"]
+    assert snap(env)[1] == before[1] and env.mock.commands == []
+
+
+async def test_168_and_170f_361min_61_preheat_rejected_before_network(alice, env):
+    before = snap(env)
+    for kw in ({"minutes": 20, "temp_f": 168}, {"minutes": 20, "temp_f": 170},
+               {"minutes": 361, "temp_f": 120}, {"program": "relax", "preheat_min": 61}):
+        msg, err = await tool(alice, "start_session", sauna="Alice Sauna", **kw)
+        assert err and "cap" in msg, (kw, msg)
+        assert snap(env)[0] == before[0] and snap(env)[1] == before[1], kw
+
+
+async def test_custom_167f_240min_allowed_by_default(alice, env):
+    before = snap(env)
+    pend, err = await tool(alice, "start_session", sauna="Alice Sauna", program="Max @ 240min")
+    assert not err and pend["status"] == "confirmation_required"
+    assert "Max @ 240min" in pend["summary"] and "167°F" in pend["summary"] and "240 min" in pend["summary"]
+    # known custom still may consult account (REST) but must not open MQTT or send a command
     assert env.mock.commands == [] and env.mock.connect_count == before[1]
-    # set_temperature cap is local too
-    msg, err = await tool(alice, "set_temperature", sauna="Alice Sauna", temp_f=160)
-    assert err and "cap" in msg
-    assert env.mock.connect_count == before[1]
+
+
+async def test_env_override_blocks_160f_before_network(env):
+    cfg = Settings.from_env({**mock_env(env.base, env.home), "SUNLIGHTEN_MAX_TEMP_F": "150"})
+    assert cfg.max_temp_f == 150
+    cfg.mqtt_probe_wait_sec = 2.0
+    cfg.rl_tool_per_min = cfg.rl_control_per_min = 500
+    await do_sign_in(cfg, google_text=env.mock.google_redirect(ALICE))
+    d = Dispatcher(cfg)
+    try:
+        before = snap(env)
+        msg, err = await tool(d, "start_session", sauna="Alice Sauna", minutes=20, temp_f=160)
+        assert err and "cap" in msg and "150" in msg
+        assert env.mock.commands == [] and env.mock.connect_count == before[1]
+        # at the overridden cap, the usual whole-°C rounding-down still applies
+        pend, err = await tool(d, "start_session", sauna="Alice Sauna", minutes=20, temp_f=150)
+        assert not err and "149°F" in pend["summary"]
+    finally:
+        await d.close()
 
 
 async def test_c_f_round_trip_never_exceeds_cap():
-    for f in range(80, 151):
-        c = P.f_to_c(f)
-        while P.c_to_f(c) > 150:
-            c -= 1
-        assert P.c_to_f(c) <= 150
+    for cap in (150, HARD_MAX_TEMP_F):
+        for f in range(80, cap + 1):
+            c = P.f_to_c(f)
+            while P.c_to_f(c) > cap:
+                c -= 1
+            assert P.c_to_f(c) <= cap
     assert P.c_to_f(P.f_to_c(150)) == 151 or P.c_to_f(65) == 149  # documents why we round down
-    # the tool's rounding-down loop is what makes 150 legal
-    from sunlighten_mcp.config import Settings
-    from sunlighten_mcp.tools import Tools
-    t = Tools(Settings(max_temp_f=150), None)  # type: ignore[arg-type]
-    assert P.c_to_f(t._temp_c(150)) <= 150
-    assert P.c_to_f(t._temp_c(149)) <= 149
+    # the tool's rounding-down loop is what makes a request at a lower cap legal
+    t150 = Tools(Settings(max_temp_f=150), None)  # type: ignore[arg-type]
+    assert P.c_to_f(t150._temp_c(150)) <= 150
+    assert P.c_to_f(t150._temp_c(149)) <= 149
+    tdef = Tools(Settings(), None)  # type: ignore[arg-type]
+    assert tdef.cfg.max_temp_f == HARD_MAX_TEMP_F
+    assert P.c_to_f(tdef._temp_c(167)) <= HARD_MAX_TEMP_F
+    assert P.c_to_f(tdef._temp_c(167)) == 167
 
 
 async def test_every_tool_unknown_and_offline_sauna(alice, env):
@@ -93,7 +145,7 @@ async def test_every_tool_unknown_and_offline_sauna(alice, env):
 
     # list / programs / account succeed
     out, err = await tool(alice, "account_status")
-    assert not err and out["safety_caps"]["max_temp_f"] == 150
+    assert not err and out["safety_caps"]["max_temp_f"] == 167 and out["safety_caps"]["max_duration_min"] == 360 and out["safety_caps"]["max_preheat_min"] == 60
     out, err = await tool(alice, "list_saunas")
     names = [s["name"] for s in out["saunas"]]
     assert not err and names == ["Alice Sauna", "Alice Cabin"]

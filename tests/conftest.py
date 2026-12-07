@@ -48,7 +48,8 @@ def make_mock() -> MockSunlighten:
     m = MockSunlighten()
     m.add_account(ALICE, "uid-alice", None, {"SL-ALICE-0001": "Alice Sauna", "SL-ALICE-0002": "Alice Cabin"},
                   [{"id": "cp-a", "name": "Alice Evening", "duration_in_min": 35, "temp": 57, "segments": {"h": 1}},
-                   {"id": "cp-hot", "name": "Too Hot", "duration_in_min": 30, "temp": 75}])
+                   {"id": "cp-hot", "name": "Too Hot", "duration_in_min": 30, "temp": 75},
+                   {"id": "cp-max", "name": "Max @ 240min", "duration_in_min": 240, "temp": 75}])
     m.add_account(BOB, "uid-bob", BOB_PW, {"SL-BOB-0002": "Bob Sauna"})
     m.add_account(CAROL, "uid-carol", "carol-pw", {"SL-CAROL-0003": "Carol Sauna"})
     return m

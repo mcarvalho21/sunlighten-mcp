@@ -96,8 +96,9 @@ Call the connector's **`account_status`** tool, then **`list_saunas`**. They sho
 email and their saunas with `online` or `offline` status. Neither call controls anything. From the
 shell, `sunlighten-mcp saunas` does the same read-only listing.
 
-Before the first real use, tell the user what the caps are (150°F, 60-minute sessions and
-30-minute preheat by default), that every start or heat change asks for their OK first, and that
+Before the first real use, tell the user what the caps are (167°F, 360-minute sessions and
+60-minute preheat by default, which are Sunlighten's own limits; they can be lowered with the
+`SUNLIGHTEN_MAX_*` env vars), that every start or heat change asks for their OK first, and that
 this uses an unofficial, unaffiliated API.
 
 ## 5. Using it

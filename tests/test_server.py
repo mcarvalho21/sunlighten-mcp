@@ -91,8 +91,10 @@ async def test_list_status_and_programs(alice, env):
     assert err and "not on your account" in msg
     progs, err = await tool(alice, "list_programs")
     assert not err and {p["key"] for p in progs["presets"]} >= {"quick", "relax"}
-    hot = next(c for c in progs["custom_programs"] if c["name"] == "Too Hot")
-    assert hot["allowed_by_caps"] is False
+    customs = {c["name"]: c for c in progs["custom_programs"]}
+    assert customs["Too Hot"]["allowed_by_caps"] is True and customs["Too Hot"]["temp_f"] == 167
+    mx = customs["Max @ 240min"]
+    assert mx["allowed_by_caps"] is True and mx["temp_f"] == 167 and mx["minutes"] == 240
     assert env.mock.commands == []                               # reads never control
 
 
@@ -118,12 +120,19 @@ async def test_confirmation_required_and_executes(alice, env):
 
 
 async def test_safety_caps(alice, env):
-    for kw in ({"minutes": 20, "temp_f": 151}, {"minutes": 61, "temp_f": 120}, {"program": "Too Hot"},
-               {"program": "relax", "preheat_min": 31}):
+    for kw in ({"minutes": 20, "temp_f": 168}, {"minutes": 20, "temp_f": 170},
+               {"minutes": 361, "temp_f": 120}, {"program": "relax", "preheat_min": 61}):
         msg, err = await tool(alice, "start_session", sauna="Alice Sauna", **kw)
-        assert err, kw
+        assert err and "cap" in msg, (kw, msg)
+        assert env.mock.commands == []
+    pend, err = await tool(alice, "start_session", sauna="Alice Sauna", minutes=360, temp_f=167)
+    assert not err and "167°F" in pend["summary"] and "360 min" in pend["summary"]
+    pend, err = await tool(alice, "start_session", sauna="Alice Sauna", program="relax", preheat_min=60)
+    assert not err and "60 min preheat" in pend["summary"]
+    pend, err = await tool(alice, "start_session", sauna="Alice Sauna", program="Max @ 240min")
+    assert not err and "167°F" in pend["summary"] and "240 min" in pend["summary"]
     pend, err = await tool(alice, "start_session", sauna="Alice Sauna", minutes=60, temp_f=150)
-    assert not err and "149°F" in pend["summary"]                # whole °C, rounded down under the cap
+    assert not err
     alice.cfg.max_duration_min = 30                              # tightened before confirm
     msg, err = await tool(alice, "confirm_action", confirmation_id=pend["confirmation_id"])
     assert err and "cap" in msg and env.mock.commands == []

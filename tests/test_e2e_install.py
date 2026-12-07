@@ -130,12 +130,12 @@ async def test_3_stdio_connector_caps_and_confirmation(box):
 
         res = await s.call_tool("account_status", {})
         acct = json.loads(res.content[0].text)
-        assert acct["account"]["email"] == "alice@example.com" and acct["safety_caps"]["max_temp_f"] == 150
+        assert acct["account"]["email"] == "alice@example.com" and acct["safety_caps"] == {"max_temp_f": 167, "max_duration_min": 360, "max_preheat_min": 60, "start_and_heat_need_confirmation": True}
         saunas = json.loads((await s.call_tool("list_saunas", {})).content[0].text)["saunas"]
         assert [x["name"] for x in saunas] == ["Alice Garage Sauna"] and saunas[0]["status"] == "online"
 
-        for args in ({"temp_f": 151, "minutes": 20}, {"temp_f": 120, "minutes": 61},
-                     {"program": "relax", "preheat_min": 45}):
+        for args in ({"temp_f": 168, "minutes": 20}, {"temp_f": 170, "minutes": 20},
+                     {"temp_f": 120, "minutes": 361}, {"program": "relax", "preheat_min": 61}):
             res = await s.call_tool("start_session", {"sauna": "Alice Garage Sauna", **args})
             assert res.is_error and "cap" in res.content[0].text, args
         assert mock_commands(box) == []
