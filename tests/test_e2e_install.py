@@ -94,6 +94,25 @@ def test_1_sign_in_by_pasting_google_link(box):
     assert bad.returncode != 0 and json.loads(run(box, "status", "--json").stdout)["account"]["signed_in"]
 
 
+def test_1b_sign_in_via_env_var(box):
+    """Preferred path: the pasted link arrives in SUNLIGHTEN_REDIRECT_URL, not on stdin or argv."""
+    assert run(box, "sign-out").returncode == 0
+    assert json.loads(run(box, "status", "--json").stdout)["account"]["signed_in"] is False
+    page = httpx.get(f"{box['base']}/auth/google", params={"email": "alice@example.com"}).text
+    link = re.search(r"sunlighten://[^<\s]+", page).group(0)
+    token = re.search(r"token=([^&]+)", link).group(1)
+    env = dict(box["env"]) | {"SUNLIGHTEN_REDIRECT_URL": link}
+    r = run(box, "sign-in", "--google", stdin="", env=env)
+    assert r.returncode == 0, r.stderr
+    assert "signed in as alice@example.com (google)" in r.stdout
+    assert token not in r.stdout + r.stderr and link not in r.stdout + r.stderr
+    st = json.loads(run(box, "status", "--json").stdout)
+    assert st["account"]["signed_in"] and st["account"]["email"] == "alice@example.com"
+    # a leftover env var on a later command must not leak into status output either
+    stxt = run(box, "status", env=env).stdout + run(box, "status", env=env).stderr
+    assert token not in stxt and link not in stxt
+
+
 def test_2_read_only_cli_listing(box):
     r = run(box, "saunas")
     assert r.returncode == 0 and "Alice Garage Sauna" in r.stdout

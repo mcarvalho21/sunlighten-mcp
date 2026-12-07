@@ -135,3 +135,14 @@ def test_config_defaults_and_validation():
                 {"SUNLIGHTEN_API_URL": "ftp://x"}, {"SUNLIGHTEN_MQTT_URL": "https://x"}, {"SUNLIGHTEN_MCP_PORT": "80"}):
         with pytest.raises(ConfigError):
             Settings.from_env(bad)
+
+
+def test_google_link_prefers_env(monkeypatch):
+    from sunlighten_mcp.cli import REDIRECT_ENV, google_link_text
+    monkeypatch.setenv(REDIRECT_ENV, "  sunlighten://login?token=from-env  ")
+    monkeypatch.setattr("sunlighten_mcp.cli._read_secret", lambda prompt: "from-stdin")
+    assert google_link_text() == "sunlighten://login?token=from-env"
+    monkeypatch.setenv(REDIRECT_ENV, "   ")
+    assert google_link_text() == "from-stdin"
+    monkeypatch.delenv(REDIRECT_ENV, raising=False)
+    assert google_link_text() == "from-stdin"

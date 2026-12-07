@@ -30,24 +30,31 @@ upgrades the install in place and never touches the sign-in.
 Ask the user to:
 
 1. Open **https://auth.sunlighten.com/google** in a browser and sign in with the Google account
-   that their Sunlighten app uses.
+   that their Sunlighten app uses. This URL is a static Sunlighten login page. This package does
+   not mint PKCE or state, so the URL does not expire and does not need to be regenerated.
 2. When the browser tries to open a `sunlighten://login?token=…` link (it may show "can't open
    this page" or ask to open the Sunlighten app), copy that whole link from the address bar or
-   the prompt, and send it to you. Pasting just the token also works.
+   the prompt. Pasting just the token also works. Do not put the link in chat if you can avoid
+   it — it holds a live session token. Have the user (or a trusted form) set it as the
+   `SUNLIGHTEN_REDIRECT_URL` environment variable instead.
 
-Then feed it to the sign-in command **on stdin**:
+Then run (do not echo the variable):
 
 ```bash
-/workspace/sunlighten-mcp-state/bin/sunlighten-mcp sign-in --google <<'LINK'
-<the sunlighten:// link the user sent>
-LINK
+/workspace/sunlighten-mcp-state/bin/sunlighten-mcp sign-in --google
 ```
 
-On success it prints only `signed in as <email> (google)`. The link holds a live session token, so:
+`sign-in --google` reads `SUNLIGHTEN_REDIRECT_URL` when it is set. If the variable is unset, it
+falls back to stdin (a quoted heredoc or a TTY prompt). Agents should prefer the environment
+variable so the link never appears in chat, command lines, logs, or notes.
+
+On success it prints only `signed in as <email> (google)`. The copied `sunlighten://` link holds
+a live session token, so:
 
 - never repeat it back, log it, save it to notes or memory, or put it in a file outside the state
   directory;
-- once sign-in succeeds, tell the user they can delete their message that contained it.
+- ingest it promptly after the user copies it, then unset `SUNLIGHTEN_REDIRECT_URL` and tell the
+  user they can discard the copied link.
 
 **Email and password accounts:** `sign-in --email you@example.com` reads the password from stdin.
 Add `--remember` if the user wants it stored (in the same 0600 file) so expired tokens renew

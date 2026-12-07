@@ -1,6 +1,6 @@
 """sunlighten-mcp: sign in, run the MCP server, and manage it.
 
-  sunlighten-mcp sign-in --google            # reads the pasted sunlighten:// link or token from stdin
+  sunlighten-mcp sign-in --google            # reads SUNLIGHTEN_REDIRECT_URL, or the link/token from stdin
   sunlighten-mcp sign-in --email you@x.com   # reads the password from stdin; --remember to auto-renew
   sunlighten-mcp sign-out
   sunlighten-mcp status [--json]             # local only: signed in? as whom? server running?
@@ -32,11 +32,21 @@ from .linking import LinkError, verify_google_paste, verify_password
 from .state import Credentials, StateDb, ensure_home
 from .sunlighten.api import SunlightenApi
 
+REDIRECT_ENV = "SUNLIGHTEN_REDIRECT_URL"
+
 
 def _read_secret(prompt: str) -> str:
     if sys.stdin.isatty():
         return getpass.getpass(prompt)
     return sys.stdin.read().strip()
+
+
+def google_link_text() -> str:
+    """Prefer SUNLIGHTEN_REDIRECT_URL so the pasted link never appears in a command line or chat."""
+    text = (os.environ.get(REDIRECT_ENV) or "").strip()
+    if text:
+        return text
+    return _read_secret("Paste the sunlighten:// link or token: ")
 
 
 async def do_sign_in(cfg: Settings, *, google_text: str | None = None, email: str | None = None,
@@ -177,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     si = sub.add_parser("sign-in", help="link your Sunlighten account")
     g = si.add_mutually_exclusive_group(required=True)
-    g.add_argument("--google", action="store_true", help="read the pasted sunlighten:// link or token from stdin")
+    g.add_argument("--google", action="store_true", help=f"read the pasted sunlighten:// link from ${REDIRECT_ENV}, or from stdin if unset")
     g.add_argument("--email", help="email+password sign-in; password is read from stdin")
     si.add_argument("--remember", action="store_true", help="also store the password (0600 file) so expired tokens renew automatically")
     sub.add_parser("sign-out")
@@ -207,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "sign-in":
         try:
             if a.google:
-                text = _read_secret("Paste the sunlighten:// link or token: ")
+                text = google_link_text()
                 r = asyncio.run(do_sign_in(cfg, google_text=text))
             else:
                 pw = _read_secret("Sunlighten password: ")
@@ -215,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
         except LinkError as exc:
             print(f"sign-in failed: {exc}", file=sys.stderr)
             return 1
-        print(json.dumps(r))
+        print(f"signed in as {r['email']} ({r['method']})")
     elif a.cmd == "sign-out":
         removed = Credentials(cfg.creds_path).clear()
         db = StateDb(cfg.db_path)
@@ -228,9 +238,14 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(s, indent=2))
         else:
             acct = s["account"]
-            print(f"account: {acct.get('email') + ' (' + acct.get('status') + ', via ' + acct.get('method') + ')' if acct['signed_in'] else 'not signed in'}")
+            if acct["signed_in"]:
+                print(f"account: {acct.get('email')} ({acct.get('status')}, via {acct.get('method')})")
+            else:
+                print("account: not signed in")
+                print(f"to sign in: open {s['google_sign_in_url']}, set {REDIRECT_ENV} to the sunlighten:// redirect (do not echo it), then run: sunlighten-mcp sign-in --google")
             print(f"http server: {'running at ' + s['http_server']['url'] if s['http_server']['running'] else 'not running (stdio mode needs none)'}")
-            print(f"caps: {s['safety_caps']}")
+            caps = s["safety_caps"]
+            print(f"caps: {caps['max_temp_f']}°F, {caps['max_duration_min']} min session, {caps['max_preheat_min']} min preheat")
     elif a.cmd == "saunas":
         r = asyncio.run(list_saunas_readonly(cfg))
         print(json.dumps(r, indent=2))

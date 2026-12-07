@@ -37,6 +37,7 @@ cat <<DONE
 sunlighten-mcp $("$HOME_DIR/bin/sunlighten-mcp" version) installed.
   launcher:  $HOME_DIR/bin/sunlighten-mcp
   state:     $HOME_DIR   (credentials.json stays here, mode 0600)
-Register the connector (stdio):  name=sunlighten-mcp  command=$HOME_DIR/bin/sunlighten-mcp  args=["stdio"]
-Next: sign in with  $HOME_DIR/bin/sunlighten-mcp sign-in --google   (paste the sunlighten:// link on stdin)
+Register the connector (stdio):  name=sunlighten  command=$HOME_DIR/bin/sunlighten-mcp  args=["stdio"]
+Next: set SUNLIGHTEN_REDIRECT_URL to the sunlighten:// link (do not echo it), then run:
+  $HOME_DIR/bin/sunlighten-mcp sign-in --google
 DONE

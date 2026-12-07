@@ -16,12 +16,14 @@ Paths: checkout `/workspace/sunlighten-mcp`, state `/workspace/sunlighten-mcp-st
 1. **Get the code.** If `/workspace/sunlighten-mcp` is missing, clone the repo there (or unpack the
    tarball the user gave you). Then run `/workspace/sunlighten-mcp/install.sh`.
 2. **Sign in.** Check with `$L status --json`. If `account.signed_in` is false:
-   - Ask the user to open `https://auth.sunlighten.com/google`, sign in with the Google account
-     their Sunlighten app uses, then copy the `sunlighten://login?token=…` link the browser is sent
-     to (from the address bar or the "open app?" prompt) and send it to you.
-   - Pipe it in with a quoted heredoc: `$L sign-in --google <<'LINK'` … `LINK`.
-   - Never repeat the link, log it, or save it anywhere else. After success, tell the user they can
-     delete the message that contained it.
+   - Ask the user to open `https://auth.sunlighten.com/google` (a static page; it does not expire),
+     sign in with the Google account their Sunlighten app uses, then copy the
+     `sunlighten://login?token=…` link the browser is sent to (from the address bar or the
+     "open app?" prompt). Prefer a secure form or an environment variable over chat.
+   - Have `SUNLIGHTEN_REDIRECT_URL` set to that link (do not echo it), then run
+     `$L sign-in --google`. If the variable is unset, the command falls back to stdin.
+   - Never repeat the link, log it, or save it anywhere else. After success, unset the variable
+     and tell the user they can discard the copied link.
    - For an email and password account, use `$L sign-in --email <email>` with the password on stdin.
      Get the password through your secure credential form, never in plain chat. Add `--remember`
      only if the user wants automatic renewal.
